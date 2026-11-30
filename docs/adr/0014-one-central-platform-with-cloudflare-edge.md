@@ -37,11 +37,13 @@ allows (all limits as of that date):
   host pointer lives in R2 (strongly consistent), not in Workers KV, whose changes take 60 s or
   more to appear worldwide and would break the publish and rollback targets.
 - **Edge-to-API trust (risky path, independent review):** the HMAC covers method, path, query,
-  `siteId`, host, a timestamp and a body hash; timestamps within ±60 s, replay rejected through a
+  `siteId`, host, the guest's address, a nonce, a timestamp and a body hash; timestamps within ±60 s, replay rejected through a
   nonce kept in Table Storage (Flex scales out to several instances); two accepted keys for
   rotation, secrets in Key Vault and Worker secrets. The signature is checked in middleware before
   any function, because the Function App's default host stays publicly reachable (`/api/health`
-  is the only unsigned route). The Worker strips client-sent copies of the context headers. The
+  is the only unsigned route). The Worker strips client-sent copies of the context headers. The app host (editor, dashboard,
+  sign-in and its callback) goes through the same Worker, so those routes arrive signed too; their
+  context carries no tenant. The
   guest's address (`CF-Connecting-IP`) travels inside the signed context and is the trusted source
   for per-client rate limits ([ADR 0011](0011-client-ip.md) allowed this behind a proxy that
   overwrites it).

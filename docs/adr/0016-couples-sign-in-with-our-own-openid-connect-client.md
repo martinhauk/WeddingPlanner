@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-11-30
 - **Deciders:** product owner
+- **Supersedes:** [ADR 0001](0001-hosting-azure-static-web-apps.md) for admin sign-in
 
 ## Context
 
@@ -33,7 +34,7 @@ migrating users. Findings of 2026-11-28:
   identity rows are copied from test to production at the switch.
 - **Session:** own `__Host-sid` cookie (HttpOnly, Secure, SameSite=Lax), 30 days absolute, 7 days
   idle, revocable; stored hashed and replaced at every sign-in. Lax because Strict is not sent on
-  the navigation after the callback redirect or from email links; state-changing routes therefore
+  the navigation after the callback redirect or from email links; state-changing API routes therefore
   require an exact Origin check plus a custom header. Sign-in transaction cookie `__Host-atx` is
   SameSite=Lax (the provider returns by a cross-site GET), None only if a provider needs
   `form_post`.
@@ -52,4 +53,4 @@ migrating users. Findings of 2026-11-28:
 ## Alternatives considered
 
 - **Entra External ID:** Microsoft lock-in. **Auth0, Clerk, ZITADEL, Logto, WorkOS, Kinde:** still
-  need our app registrations, password hashes at the vendor. **Keycloak self-hosted:** operations.
+  need our app registrations, and the user directory and identifiers live at the vendor. **Keycloak self-hosted:** operations.

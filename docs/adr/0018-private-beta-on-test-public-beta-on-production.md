@@ -3,7 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-11-30
 - **Deciders:** product owner
-- **Amends:** [ADR 0012](0012-production-off-until-first-customer.md)
+- **Amends:** [ADR 0012](0012-production-off-until-first-customer.md), [ADR 0004](0004-environments-e2e-test-production.md)
 
 ## Context
 

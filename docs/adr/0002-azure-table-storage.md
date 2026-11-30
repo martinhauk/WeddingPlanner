@@ -1,6 +1,6 @@
 # ADR 0002: Store runtime data in Azure Table Storage
 
-- **Status:** Accepted; amended by [ADR 0014](0014-one-central-platform-with-cloudflare-edge.md)
+- **Status:** Accepted; amended by [ADR 0014](0014-one-central-platform-with-cloudflare-edge.md) and [ADR 0017](0017-passes-and-site-settings-are-runtime-data.md)
 - **Date:** 2026-11-24
 - **Deciders:** product owner, architecture panel
 

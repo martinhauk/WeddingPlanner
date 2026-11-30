@@ -3,7 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-11-30
 - **Deciders:** product owner
-- **Amends:** [ADR 0005](0005-feature-flags-per-environment.md)
+- **Amends:** [ADR 0005](0005-feature-flags-per-environment.md), [ADR 0002](0002-azure-table-storage.md)
 
 ## Context
 
