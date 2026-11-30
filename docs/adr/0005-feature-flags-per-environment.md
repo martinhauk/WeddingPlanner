@@ -1,6 +1,6 @@
 # ADR 0005: Per-environment feature flags enforced in UI and API
 
-- **Status:** Accepted
+- **Status:** Amended by ADR 0017
 - **Date:** 2026-11-24
 - **Deciders:** product owner, architecture panel
 

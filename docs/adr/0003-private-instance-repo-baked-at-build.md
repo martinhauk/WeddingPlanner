@@ -1,6 +1,6 @@
 # ADR 0003: Content and config in a private instance repo, baked into the static build
 
-- **Status:** Accepted
+- **Status:** Superseded by ADR 0015
 - **Date:** 2026-11-24
 - **Deciders:** product owner, architecture panel
 
