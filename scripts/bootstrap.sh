@@ -38,13 +38,18 @@
 #      <prefix>:environment:ENV) and action group ag-<slug>-ENV, plus the RBAC. test/production
 #      also get the nightly backup identity id-<slug>-ENV-backup (subject
 #      <prefix>:environment:backup-ENV) and the custom role "WeddingPlanner Backup Writer".
-#   4. Sets ONLY the environment variables AZURE_CLIENT_ID, AZURE_TENANT_ID,
-#      AZURE_SUBSCRIPTION_ID, AZURE_RESOURCE_GROUP and, for test/production, INSTANCE_REPO.
+#   4. Sets ONLY the environment SECRETS AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID,
+#      AZURE_RESOURCE_GROUP and, for test/production, INSTANCE_REPO. They are secrets, not
+#      variables, because GitHub masks secrets in the workflow logs, and prints the values of
+#      variables in every step header (public logs must not show infrastructure identifiers). A
+#      secret cannot be read back, so every run sets them again (values go through stdin, never
+#      through arguments). Variables of the same names from an older setup are reported, never
+#      deleted: delete them yourself once the secrets are set.
 #   5. test/production: read-only deploy key deploy-ENV on the instance repo, its private key in
 #      the environment secret INSTANCE_REPO_DEPLOY_KEY. Re-runs keep it unless --rotate-deploy-key.
 #   6. test/production: the GitHub Environment backup-ENV for the nightly backup
 #      (.github/workflows/backup.yml): branch main only, no reviewer (a scheduled run cannot wait
-#      for one), no admin bypass, and the four AZURE_* variables of the backup identity, which can
+#      for one), no admin bypass, and the four AZURE_* secrets of the backup identity, which can
 #      read tables, write new backup blobs and read back the current versions of blobs in the
 #      table-backups container (a role assignment condition), but can neither delete blobs nor
 #      write tables (docs/runbooks/backup-restore.md).
@@ -62,7 +67,6 @@ REPO_REGEX='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
 DEFAULT_DATA_LOCATION="germanywestcentral"
 DEPLOY_KEY_SECRET="INSTANCE_REPO_DEPLOY_KEY"
 DEPLOY_ATTEMPTS=4
-TAB=$(printf '\t')
 # Waits; the tests set them to 0.
 POLL_SECONDS=${BOOTSTRAP_POLL_SECONDS:-10}
 RETRY_SECONDS=${BOOTSTRAP_RETRY_SECONDS:-30}
@@ -102,7 +106,7 @@ BACKUP_ENV=""
 BACKUP_IDENTITY=""
 BACKUP_CREDENTIAL=""
 BACKUP_CLIENT_ID=""
-VAR_ENV=""
+TARGET_ENV=""
 TMP_DIR=""
 CHANGES=0
 WARNINGS=0
@@ -622,56 +626,58 @@ prune_federated_credentials() {
 # ---------------------------------------------------------------------------------------------
 # GitHub changes
 
-# set_variable NAME VALUE: create or update one environment variable (values are never printed).
-set_variable() {
-  local name=$1 value=$2 line
-  if line=$(awk -F '\t' -v n="$name" '$1 == n { print; found = 1 } END { exit !found }' \
-    "$TMP_DIR/variables.tsv"); then
-    if [ "${line#*"$TAB"}" = "$value" ]; then
-      ok "$name"
-      return
-    fi
-    changed "update $name"
-    api_write PATCH "repos/$REPO/environments/$VAR_ENV/variables/$name" \
-      "$(jq -n --arg n "$name" --arg v "$value" '{name: $n, value: $v}')"
-  else
-    changed "create $name"
-    api_write POST "repos/$REPO/environments/$VAR_ENV/variables" \
-      "$(jq -n --arg n "$name" --arg v "$value" '{name: $n, value: $v}')"
-  fi
+# set_secret NAME VALUE: set one environment secret of TARGET_ENV. The value goes through stdin
+# (never an argument, never printed). Secrets cannot be read back, so there is nothing to compare
+# with: every run sets them again, which also repairs a stale value. Not counted as a change.
+set_secret() {
+  local name=$1 value=$2
+  printf '%s' "$value" |
+    gh secret set "$name" --env "$TARGET_ENV" --repo "$REPO" >/dev/null 2>"$TMP_DIR/stderr" || {
+    show_stderr
+    die "cannot set the environment secret $name of $TARGET_ENV; re-run to retry"
+  }
+  applied "secret $name"
 }
 
-# configure_variables GITHUB_ENV CLIENT_ID: the Azure variables of one GitHub Environment (the
-# deploy environment ENV, or backup-ENV with the backup identity).
-configure_variables() {
-  local allowed name
-  VAR_ENV=$1
-  section "GitHub Environment $VAR_ENV: variables"
-  gh api --paginate "repos/$REPO/environments/$VAR_ENV/variables?per_page=30" \
-    --jq '.variables[] | [.name, .value] | @tsv' >"$TMP_DIR/variables.tsv" 2>"$TMP_DIR/stderr" || {
+# configure_secrets GITHUB_ENV CLIENT_ID: the Azure secrets of one GitHub Environment (the deploy
+# environment ENV, or backup-ENV with the backup identity). Secrets, not variables: GitHub masks
+# them in the logs, but prints variable values in every step header.
+configure_secrets() {
+  local allowed secrets name
+  TARGET_ENV=$1
+  section "GitHub Environment $TARGET_ENV: secrets"
+  gh api --paginate "repos/$REPO/environments/$TARGET_ENV/variables?per_page=30" \
+    --jq '.variables[].name' >"$TMP_DIR/variables.txt" 2>"$TMP_DIR/stderr" || {
     show_stderr
-    die "cannot list the variables of environment $VAR_ENV"
+    die "cannot list the variables of environment $TARGET_ENV"
   }
-  set_variable AZURE_CLIENT_ID "$2"
-  set_variable AZURE_TENANT_ID "$TENANT_ID"
-  set_variable AZURE_SUBSCRIPTION_ID "$SUB_ID"
-  set_variable AZURE_RESOURCE_GROUP "$APP_RG"
-  allowed=" AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID AZURE_RESOURCE_GROUP "
-  if [ "$VAR_ENV" = "$ENV_NAME" ]; then
-    allowed="$allowed API_LOCKDOWN "
+  set_secret AZURE_CLIENT_ID "$2"
+  set_secret AZURE_TENANT_ID "$TENANT_ID"
+  set_secret AZURE_SUBSCRIPTION_ID "$SUB_ID"
+  set_secret AZURE_RESOURCE_GROUP "$APP_RG"
+  secrets=" AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID AZURE_RESOURCE_GROUP "
+  allowed=""
+  if [ "$TARGET_ENV" = "$ENV_NAME" ]; then
+    allowed=" API_LOCKDOWN "
     if [ "$ENV_NAME" != "e2e" ]; then
-      set_variable INSTANCE_REPO "$INSTANCE_REPO"
-      allowed="$allowed INSTANCE_REPO "
+      set_secret INSTANCE_REPO "$INSTANCE_REPO"
+      secrets="$secrets INSTANCE_REPO "
     fi
   fi
   # Everything else comes from instance.json at deploy time; report leftovers, never delete them.
-  while IFS=$TAB read -r name _; do
+  while IFS= read -r name; do
     [ -n "$name" ] || continue
+    case "$secrets" in
+      *" $name "*)
+        warn "variable $name in environment $TARGET_ENV is now an environment secret and the variable is no longer read: delete it with gh variable delete $name --env $TARGET_ENV --repo $REPO"
+        continue
+        ;;
+    esac
     case "$allowed" in
       *" $name "*) ;;
-      *) warn "unexpected variable $name in environment $VAR_ENV (left unchanged; see the runbook)" ;;
+      *) warn "unexpected variable $name in environment $TARGET_ENV (left unchanged; see the runbook)" ;;
     esac
-  done <"$TMP_DIR/variables.tsv"
+  done <"$TMP_DIR/variables.txt"
 }
 
 # The GitHub Environment backup-ENV of the nightly backup: deployments from main only, no
@@ -814,11 +820,11 @@ main() {
   if [ -n "$BACKUP_ENV" ]; then
     prune_federated_credentials "$BACKUP_IDENTITY" "$BACKUP_CREDENTIAL" "$BACKUP_ENV"
   fi
-  configure_variables "$ENV_NAME" "$CLIENT_ID"
+  configure_secrets "$ENV_NAME" "$CLIENT_ID"
   if [ "$ENV_NAME" != "e2e" ]; then
     configure_deploy_key
     configure_backup_environment
-    configure_variables "$BACKUP_ENV" "$BACKUP_CLIENT_ID"
+    configure_secrets "$BACKUP_ENV" "$BACKUP_CLIENT_ID"
   fi
   summary
 }

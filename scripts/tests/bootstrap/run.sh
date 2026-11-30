@@ -9,8 +9,11 @@
 # Covered: fresh and configured (idempotent) runs for e2e and test, the deploy key lifecycle
 # (create, keep, rotate, repair), the nightly backup environment backup-<env> and its identity,
 # every precondition that must stop the script before it changes anything, the RBAC replication
-# retry, and that no email, id, instance repo name or private key is ever printed and the
-# temporary files are deleted.
+# retry, that the Azure ids, resource group and instance repo go to environment SECRETS (through
+# stdin, never as an argument or variable: GitHub prints variable values in every step header of
+# the public workflow logs) and that old variables of those names are reported, never deleted, and
+# that no email, id, instance repo name or private key is ever printed and the temporary files are
+# deleted.
 #
 # Usage: scripts/tests/bootstrap/run.sh
 set -euo pipefail
@@ -142,10 +145,19 @@ private_output() {
     fi
   done
 }
-variable_created() {
-  json_true "$(grep -F "POST repos/acme/wedding-demo/environments/$1/variables " "$GH_LOG" |
-    sed 's|^[^{]*||' | jq -s --arg n "$2" --arg v "$3" 'map(select(.name == $n)) | . == [{name: $n, value: $v}]')" '.'
+# secret_set ENV NAME VALUE: the secret was set once, in that environment, with exactly that value
+# on stdin (the fake stores stdin in $GH_DIR/secret-NAME-ENV).
+secret_set() {
+  [ "$(grep -cF -- "SECRET $2 --env $1 --repo acme/wedding-demo" "$GH_LOG")" -eq 1 ] &&
+    [ "$(cat "$GH_DIR/secret-$2-$1")" = "$3" ]
 }
+secret_writes() { grep -c '^SECRET ' "$GH_LOG" || true; }
+# only_secret_writes: the only GitHub writes are secret refreshes (a configured run).
+only_secret_writes() { [ "$(gh_write_count)" -eq "$(secret_writes)" ]; }
+# gh_log_lacks VALUE: no gh call (arguments, paths, bodies) carries the value; secrets use stdin.
+gh_log_lacks() { ! grep -qF -- "$1" "$GH_LOG"; }
+# no_variable_writes: nothing is created or changed as a variable (the old way).
+no_variable_writes() { ! grep -qE '^(POST|PATCH|PUT) repos/[^ ]*/variables' "$GH_LOG"; }
 
 # ---------------------------------------------------------------------------------------------
 test_case "e2e: fresh subscription and repository"
@@ -166,11 +178,15 @@ check "parameters: slug, environment, region, subject prefix, owner" params_true
    and .actionGroupLocation.value == \"\""
 check "parameters: alert emails from the sample instance" params_true \
   '.parameters.alertReceivers.value == {emails: ["anna@example.com", "ben@example.com"]}'
-check "sets AZURE_CLIENT_ID" variable_created e2e AZURE_CLIENT_ID "$CLIENT"
-check "sets AZURE_TENANT_ID" variable_created e2e AZURE_TENANT_ID "$TENANT"
-check "sets AZURE_SUBSCRIPTION_ID" variable_created e2e AZURE_SUBSCRIPTION_ID "$SUB"
-check "sets AZURE_RESOURCE_GROUP" variable_created e2e AZURE_RESOURCE_GROUP "rg-wedsample1-e2e"
-check "sets exactly these four variables" [ "$(gh_write_count)" -eq 4 ]
+check "sets the secret AZURE_CLIENT_ID" secret_set e2e AZURE_CLIENT_ID "$CLIENT"
+check "sets the secret AZURE_TENANT_ID" secret_set e2e AZURE_TENANT_ID "$TENANT"
+check "sets the secret AZURE_SUBSCRIPTION_ID" secret_set e2e AZURE_SUBSCRIPTION_ID "$SUB"
+check "sets the secret AZURE_RESOURCE_GROUP" secret_set e2e AZURE_RESOURCE_GROUP "rg-wedsample1-e2e"
+check "sets exactly these four secrets and nothing else" [ "$(gh_write_count)" -eq 4 ]
+check "creates no variable (variable values are printed in the workflow logs)" no_variable_writes
+check "the ids and the resource group never appear in a gh call (stdin only)" \
+  gh_log_lacks "$CLIENT"
+check "no id or resource group in the log either" gh_log_lacks "rg-wedsample1-e2e"
 check "sets no INSTANCE_REPO and no deploy key" gh_not_called "INSTANCE_REPO"
 check "no backup environment for e2e" gh_not_called "backup-e2e"
 check "no backup identity for e2e" az_not_called "id-wedsample1-e2e-backup"
@@ -195,8 +211,9 @@ check "registers no provider" az_not_called "provider register"
 check "re-applies the idempotent deployment" [ "$(az_count 'deployment sub create')" -eq 1 ]
 check "keeps the existing action group location" params_true \
   '.parameters.actionGroupLocation.value == "germanywestcentral"'
-check "no GitHub writes" no_gh_writes
+check "only refreshes the four secrets (they cannot be read back)" only_secret_writes
 check "API_LOCKDOWN is not reported as unexpected" output_lacks "unexpected variable"
+check "reports no old variable" output_lacks "is now an environment secret"
 check "reports 0 changes" output_has "(0 change(s))"
 
 # ---------------------------------------------------------------------------------------------
@@ -208,8 +225,11 @@ check "deploys bootstrap-wedx7k2p9-test" az_called "deployment sub create --name
 check "parameters from the private instance.json" params_true \
   '.parameters | .deploymentSlug.value == "wedx7k2p9" and .environmentName.value == "test"
    and .alertReceivers.value.emails == ["maria-jose.garcia@example.org", "pablo.perez@example.org"]'
-check "sets AZURE_RESOURCE_GROUP" variable_created test AZURE_RESOURCE_GROUP "rg-wedx7k2p9-test"
-check "sets INSTANCE_REPO" variable_created test INSTANCE_REPO "acme/wedding-instance"
+check "sets the secret AZURE_RESOURCE_GROUP" secret_set test AZURE_RESOURCE_GROUP "rg-wedx7k2p9-test"
+check "sets the secret INSTANCE_REPO" secret_set test INSTANCE_REPO "acme/wedding-instance"
+check "INSTANCE_REPO is not a variable" no_variable_writes
+check "the instance repo never appears in a secret call" \
+  [ "$(grep '^SECRET ' "$GH_LOG" | grep -cF 'acme/wedding-instance')" -eq 0 ]
 check "adds a read-only ed25519 deploy key titled deploy-test" json_true \
   "$(body 'POST repos/acme/wedding-instance/keys')" \
   '.title == "deploy-test" and .read_only == true and (.key | startswith("ssh-ed25519 "))'
@@ -220,7 +240,7 @@ check "the secret is an OpenSSH private key" grep -q 'BEGIN OPENSSH PRIVATE KEY'
 chmod 600 "$SECRET_FILE"
 POSTED_KEY=$(body 'POST repos/acme/wedding-instance/keys' | jq -r .key | cut -d' ' -f1-2)
 check "the secret matches the added public key" [ "$(ssh-keygen -y -f "$SECRET_FILE" | cut -d' ' -f1-2)" = "$POSTED_KEY" ]
-check "adds the key before storing the secret" before "POST repos/acme/wedding-instance/keys" "SECRET "
+check "adds the key before storing the secret" before "POST repos/acme/wedding-instance/keys" "SECRET INSTANCE_REPO_DEPLOY_KEY"
 check "removes no key" gh_not_called "DELETE"
 check "prints no ids, emails, instance repo or keys" private_output
 check "deletes the temporary key files" no_temp_files
@@ -237,17 +257,21 @@ check "creates backup-test: main only, no reviewer, no wait timer, no admin bypa
 check "allows deployments from main" json_true \
   "$(body 'POST repos/acme/wedding-demo/environments/backup-test/deployment-branch-policies')" \
   '. == {name: "main", type: "branch"}'
-check "creates the environment before its variables" before \
-  "PUT repos/acme/wedding-demo/environments/backup-test" "POST repos/acme/wedding-demo/environments/backup-test/variables"
+check "creates the environment before its secrets" before \
+  "PUT repos/acme/wedding-demo/environments/backup-test" "SECRET AZURE_CLIENT_ID --env backup-test"
 check "AZURE_CLIENT_ID of backup-test is the backup identity" \
-  variable_created backup-test AZURE_CLIENT_ID "$BACKUP_CLIENT"
-check "AZURE_TENANT_ID of backup-test" variable_created backup-test AZURE_TENANT_ID "$TENANT"
-check "AZURE_SUBSCRIPTION_ID of backup-test" variable_created backup-test AZURE_SUBSCRIPTION_ID "$SUB"
-check "AZURE_RESOURCE_GROUP of backup-test" variable_created backup-test AZURE_RESOURCE_GROUP "rg-wedx7k2p9-test"
-check "exactly four backup variables (no INSTANCE_REPO, no secret)" \
-  [ "$(gh_writes | grep -c '^POST repos/acme/wedding-demo/environments/backup-test/variables ')" -eq 4 ]
-check "no secret in the backup environment" gh_not_called "SECRET INSTANCE_REPO_DEPLOY_KEY --env backup-test"
-check "the deploy environment keeps the deploy identity" variable_created test AZURE_CLIENT_ID "$CLIENT"
+  secret_set backup-test AZURE_CLIENT_ID "$BACKUP_CLIENT"
+check "AZURE_TENANT_ID of backup-test" secret_set backup-test AZURE_TENANT_ID "$TENANT"
+check "AZURE_SUBSCRIPTION_ID of backup-test" secret_set backup-test AZURE_SUBSCRIPTION_ID "$SUB"
+check "AZURE_RESOURCE_GROUP of backup-test" secret_set backup-test AZURE_RESOURCE_GROUP "rg-wedx7k2p9-test"
+check "exactly four secrets in backup-test (no INSTANCE_REPO, no deploy key)" \
+  [ "$(grep -c '^SECRET .* --env backup-test ' "$GH_LOG")" -eq 4 ]
+check "no INSTANCE_REPO in the backup environment" gh_not_called "SECRET INSTANCE_REPO --env backup-test"
+check "no deploy key in the backup environment" gh_not_called "SECRET INSTANCE_REPO_DEPLOY_KEY --env backup-test"
+check "no variable in the backup environment" no_variable_writes
+check "the deploy environment keeps the deploy identity" secret_set test AZURE_CLIENT_ID "$CLIENT"
+check "the secrets of the two identities differ" \
+  [ "$(cat "$GH_DIR/secret-AZURE_CLIENT_ID-test")" != "$(cat "$GH_DIR/secret-AZURE_CLIENT_ID-backup-test")" ]
 check "checks the backup identity's federated credentials" \
   az_called "identity federated-credential list --identity-name id-wedx7k2p9-test-backup --resource-group rg-wedx7k2p9-test-ops"
 check "reports the backup identity" output_has "backup identity id-wedx7k2p9-test-backup"
@@ -283,7 +307,8 @@ test_case "test: configured environment keeps its deploy key (idempotent)"
 run "$FIXTURES/az.configured.json" "$FIXTURES/gh.configured.json" --env test --instance "$INSTANCE" \
   --instance-repo acme/wedding-instance
 check "exits 0" status_is 0
-check "no GitHub writes" no_gh_writes
+check "only refreshes the secrets" only_secret_writes
+check "keeps the deploy key secret (no INSTANCE_REPO_DEPLOY_KEY write)" gh_not_called "SECRET INSTANCE_REPO_DEPLOY_KEY"
 check "reports the key as kept" output_has "kept (replace with --rotate-deploy-key)"
 
 test_case "test: --rotate-deploy-key replaces the key without a gap"
@@ -294,8 +319,8 @@ check "adds a new read-only key" json_true "$(body 'POST repos/acme/wedding-inst
   '.title == "deploy-test" and .read_only == true'
 check "updates the secret" gh_called "SECRET INSTANCE_REPO_DEPLOY_KEY --env test"
 check "removes the previous key" gh_called "DELETE repos/acme/wedding-instance/keys/7"
-check "order: add key, store secret, remove old key" before "POST repos/acme/wedding-instance/keys" "SECRET "
-check "old key removed last" before "SECRET " "DELETE repos/acme/wedding-instance/keys/7"
+check "order: add key, store secret, remove old key" before "POST repos/acme/wedding-instance/keys" "SECRET INSTANCE_REPO_DEPLOY_KEY"
+check "old key removed last" before "SECRET INSTANCE_REPO_DEPLOY_KEY" "DELETE repos/acme/wedding-instance/keys/7"
 check "keeps other keys" gh_not_called "keys/3"
 check "keeps the production key" gh_not_called "keys/8"
 check "deletes the temporary key files" no_temp_files
@@ -332,7 +357,8 @@ git -C "$GIT_INSTANCE" remote add origin git@github.com:acme/wedding-instance.gi
 run "$FIXTURES/az.configured.json" "$FIXTURES/gh.configured.json" --env test --instance "$GIT_INSTANCE"
 check "exits 0" status_is 0
 check "checks the instance repo from the remote" gh_called "GET repos/acme/wedding-instance"
-check "INSTANCE_REPO unchanged (derived value matches)" no_gh_writes
+check "INSTANCE_REPO is set from the remote" secret_set test INSTANCE_REPO "acme/wedding-instance"
+check "only secret writes" only_secret_writes
 
 test_case "test: a public instance repo is refused before any change"
 state=$(variant gh.fresh.json '.["GET repos/acme/wedding-instance"].private = false')
@@ -362,7 +388,7 @@ run "$FIXTURES/az.fresh.json" "$FIXTURES/gh.fresh.json" --env production --insta
 check "exits 0" status_is 0
 check "deploys bootstrap-wedx7k2p9-production" az_called "deployment sub create --name bootstrap-wedx7k2p9-production"
 check "adds deploy-production" json_true "$(body 'POST repos/acme/wedding-instance/keys')" '.title == "deploy-production"'
-check "sets five variables" [ "$(gh_writes | grep -c '^POST repos/acme/wedding-demo/environments/production/variables ')" -eq 5 ]
+check "sets the four Azure secrets, INSTANCE_REPO and the deploy key" [ "$(grep -c '^SECRET .* --env production ' "$GH_LOG")" -eq 6 ]
 check "points to the cost bootstrap next" output_has "scripts/bootstrap-cost.sh"
 
 test_case "missing GitHub Environment stops before any change"
@@ -508,7 +534,7 @@ check "exits non-zero" failed
 check "deploys once" [ "$(az_count 'deployment sub create')" -eq 1 ]
 check "shows the error" output_has "InvalidTemplate"
 check "redacts emails and ids" private_output
-check "sets no variables" no_gh_writes
+check "sets no secrets" no_gh_writes
 check "deletes its temporary files" no_temp_files
 
 test_case "Azure: extra federated credentials are removed"
@@ -529,19 +555,44 @@ check "exits 0" status_is 0
 check "keeps the existing location" params_true '.parameters.actionGroupLocation.value == "germanywestcentral"'
 check "warns that the flag is ignored" output_has "--action-group-location is ignored"
 
-test_case "GitHub: stale values are updated, unexpected variables are reported"
+test_case "GitHub: old variables of the secret names are reported, never deleted or updated"
 state=$(variant gh.configured.json '.["GET repos/acme/wedding-demo/environments/e2e/variables?per_page=30"].variables
-  |= (map(if .name == "AZURE_CLIENT_ID" then .value = "55555555-5555-4555-8555-555555555555" else . end)
-      + [{name: "RSVP_ENABLED", value: "true"}, {name: "INSTANCE_REPO", value: "acme/other"}])')
+  |= (map(select(.name == "API_LOCKDOWN"))
+      + [{name: "AZURE_CLIENT_ID", value: "55555555-5555-4555-8555-555555555555"},
+         {name: "AZURE_RESOURCE_GROUP", value: "rg-old"},
+         {name: "RSVP_ENABLED", value: "true"}, {name: "INSTANCE_REPO", value: "acme/other"}])')
 run "$FIXTURES/az.configured.json" "$state" --env e2e
 check "exits 0" status_is 0
-check "updates AZURE_CLIENT_ID" json_true \
-  "$(body 'PATCH repos/acme/wedding-demo/environments/e2e/variables/AZURE_CLIENT_ID')" \
-  ". == {name: \"AZURE_CLIENT_ID\", value: \"$CLIENT\"}"
-check "one write only" [ "$(gh_write_count)" -eq 1 ]
+check "sets the secret AZURE_CLIENT_ID" secret_set e2e AZURE_CLIENT_ID "$CLIENT"
+check "only secret writes (no variable is updated)" only_secret_writes
+check "no variable is written" no_variable_writes
+check "tells the owner to delete the old AZURE_CLIENT_ID variable" \
+  output_has "gh variable delete AZURE_CLIENT_ID --env e2e --repo acme/wedding-demo"
+check "tells the owner to delete the old AZURE_RESOURCE_GROUP variable" \
+  output_has "gh variable delete AZURE_RESOURCE_GROUP --env e2e"
+check "does not print the old values" output_lacks "rg-old"
 check "reports RSVP_ENABLED" output_has "unexpected variable RSVP_ENABLED"
-check "reports INSTANCE_REPO on e2e" output_has "unexpected variable INSTANCE_REPO"
+check "reports INSTANCE_REPO on e2e as unexpected (e2e has no instance repo)" \
+  output_has "unexpected variable INSTANCE_REPO"
 check "deletes nothing" gh_not_called "DELETE"
+
+test_case "GitHub: an old INSTANCE_REPO variable on test is reported as replaced by the secret"
+state=$(variant gh.configured.json '.["GET repos/acme/wedding-demo/environments/test/variables?per_page=30"].variables
+  += [{name: "INSTANCE_REPO", value: "acme/wedding-instance"}]')
+run "$FIXTURES/az.configured.json" "$state" --env test --instance "$INSTANCE" --instance-repo acme/wedding-instance
+check "exits 0" status_is 0
+check "sets the secret" secret_set test INSTANCE_REPO "acme/wedding-instance"
+check "tells the owner to delete the variable" \
+  output_has "gh variable delete INSTANCE_REPO --env test --repo acme/wedding-demo"
+check "does not print the repo name" output_lacks "acme/wedding-instance"
+check "deletes nothing" gh_not_called "DELETE"
+
+test_case "GitHub: a failed secret write stops the run"
+state=$(variant gh.configured.json '.["SECRET AZURE_TENANT_ID"] = {__error: "HTTP 500"}')
+run "$FIXTURES/az.configured.json" "$state" --env e2e
+check "exits non-zero" failed
+check "names the secret" output_has "cannot set the environment secret AZURE_TENANT_ID"
+check "no id in the output" private_output
 
 printf '\n%d passed, %d failed\n' "$PASSED" "$FAILED"
 [ "$FAILED" -eq 0 ]
