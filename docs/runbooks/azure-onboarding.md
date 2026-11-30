@@ -151,19 +151,56 @@ for your approval. Afterwards set the `UPTIME_HOST_PRODUCTION` secret
 | Deploy identity      | `id-<slug>-<env>`     | ops RG                                                     | user-assigned managed identity                                             |
 | Federated credential | `github-<env>`        | on the identity                                            | subject `<prefix>:environment:<env>`, the only credential (others removed) |
 | Action group         | `ag-<slug>-<env>`     | ops RG; `dataLocation` if regional processing, else global | email receivers from `alertEmails`, short name `wp-<env>`                  |
-| GitHub variables     | see below             | GitHub Environment `<env>`                                 | nothing else is set                                                        |
+| GitHub secrets       | see below             | GitHub Environment `<env>`                                 | nothing else is set                                                        |
 | Deploy key           | `deploy-<env>`        | instance repo (test/production)                            | read-only; private key in environment secret `INSTANCE_REPO_DEPLOY_KEY`    |
 
 All resource groups carry the tags `app`, `deployment` (the slug), `environment` and `managedBy`.
 These names are the contract with `infra/app` (S0-04), `scripts/bootstrap-cost.sh` (S0-06) and the
 deploy workflow (S0-12).
 
-The GitHub Environment gets **only** `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`,
-`AZURE_RESOURCE_GROUP` and, for test/production, `INSTANCE_REPO`. Its only secret is
-`INSTANCE_REPO_DEPLOY_KEY`, plus the optional `API_LOCKDOWN` variable set by
+The GitHub Environment gets **only** these **secrets**: `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`,
+`AZURE_SUBSCRIPTION_ID`, `AZURE_RESOURCE_GROUP` and, for test/production, `INSTANCE_REPO` and
+`INSTANCE_REPO_DEPLOY_KEY`. The only variable is the optional `API_LOCKDOWN`, set by
 `scripts/ops/lockdown.sh`. Everything else comes from `instance.json` at deploy time. The script
 reports any other variable as unexpected and leaves it alone; delete leftovers with
 `gh variable delete <NAME> --env <env>`.
+
+### Why secrets, not variables
+
+None of the ids is a credential (the login is OIDC), but the deploy and backup logs of this public
+repository must not show them (see [repo hygiene](../conventions/repo-hygiene.md)). GitHub prints
+every step's `env:` and `with:` values in the log header **before** any `::add-mask::` can run, and
+it never masks the value of a variable. A secret is masked from the first line. So the tenant,
+subscription and client ids, the resource group and the instance repo are environment secrets, and
+the workflows mask everything else they derive (slug, Static Web App name, hostname, storage
+accounts) before it reaches `$GITHUB_ENV`. A secret cannot be read back, so every bootstrap run sets
+the five secrets again (values go through stdin, never through arguments or the output); that
+also repairs a stale value. The same rule applies to the ids of any further platform that is added
+(for example Cloudflare account and zone ids and API tokens).
+
+### Migrating from variables
+
+Environments bootstrapped before this rule have the same names as **variables**. Until the secrets
+exist the deploy and the nightly backup skip with a notice ("has no Azure secrets yet"); they never
+fall back to the variables. For each environment, in this order (e2e, test, production only while
+it is switched on):
+
+```sh
+scripts/bootstrap.sh --env e2e --alert-emails-from ../<neutral-name>/instance.json
+scripts/bootstrap.sh --env test --instance ../<neutral-name>
+# production, once it is switched on: scripts/bootstrap.sh --env production --instance ../<neutral-name>
+```
+
+Each run also sets the secrets of the matching `backup-<env>` environment. The run warns once per
+old variable ("variable <NAME> … is now an environment secret"); delete them afterwards:
+
+```sh
+gh variable delete <NAME> --env <env>          # AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID,
+gh variable delete <NAME> --env backup-<env>   # AZURE_RESOURCE_GROUP, INSTANCE_REPO (not API_LOCKDOWN)
+```
+
+Older workflow runs still show the values in their logs: delete them in the Actions tab (or with
+`gh run delete <id>`) if that matters to you.
 
 ### OIDC subject
 
@@ -262,6 +299,8 @@ To revoke a key at once (deploys of that environment then fail until the next bo
 | workflow login fails with `AADSTS700213` or `AADSTS70021`       | See [workflow login](#workflow-login-fails) below.                                                                                                                              |
 | `ScopeLocked` when deleting something in `rg-<slug>-<env>`      | The CanNotDelete lock works as intended. See [tear down](#tear-down-an-environment).                                                                                            |
 | warning `unexpected variable <NAME>`                            | A leftover from an older setup. Delete it with `gh variable delete <NAME> --env <env>` unless you know you need it.                                                             |
+| warning `variable <NAME> … is now an environment secret`        | An old variable of a name that is a secret now. Delete it as printed (`gh variable delete <NAME> --env <env> --repo …`); the workflows no longer read it.                       |
+| notice `… has no Azure secrets yet` in a deploy or backup run   | The environment still has the old variables only. Re-run the bootstrap for it ([migrating](#migrating-from-variables)).                                                         |
 
 ### Workflow login fails
 
@@ -292,8 +331,8 @@ gh secret delete INSTANCE_REPO_DEPLOY_KEY --env <env>          # test/production
 gh repo deploy-key list -R <owner>/<neutral-name>              # then delete deploy-<env>
 ```
 
-Running the bootstrap again recreates the environment (with a new identity, so the variables are
-updated as well).
+Running the bootstrap again recreates the environment (with a new identity, so the secrets are
+set again as well).
 
 **Production:** keep `rg-<slug>-production-ops`. The budget of `scripts/bootstrap-cost.sh` notifies
 its action group `ag-<slug>-production`; delete only the two identities in it

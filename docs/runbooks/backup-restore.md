@@ -317,7 +317,7 @@ and in the same way after any later change to the role. If an environment has no
 yet (its bootstrap never ran, so there is no `id-<slug>-<env>-backup` and no assignment), there
 is no such window for it; its first bootstrap creates the assignment with the condition.
 
-Until then the nightly job skips with a notice (a backup environment without Azure variables) or
+Until then the nightly job skips with a notice (a backup environment without Azure secrets) or
 skips only the check with a notice (a backup identity whose role lacks blob read: the tool exits
 with 3 when listing the backup folder is refused with `AuthorizationPermissionMismatch`). If the
 check notice stays after the re-run (allow a few minutes for RBAC to replicate), the role or its

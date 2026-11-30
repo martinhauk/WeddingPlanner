@@ -35,6 +35,19 @@ Use only these fictional people and obviously fictional details:
   the value.
 - **Never print hostnames or tokens.** Workflows mask them with `::add-mask::` before use, never set
   `environment.url`, and job summaries show only the commit SHA and the content hash.
+- **Infrastructure identifiers are secrets, not variables.** GitHub prints every step's `env:` and
+  `with:` values in the log header before any `::add-mask::` runs, and never masks the value of a
+  repository or environment **variable**. So tenant, subscription and client ids, resource group
+  and Static Web App names, the deployment slug and the instance repo name must come from
+  **secrets** (masked from the first line), or be derived inside a step and masked before they are
+  written to `$GITHUB_ENV` or a step output (the `env:` listing of later steps shows those). Never
+  pass such a value through a step's `env:` or `with:` from a variable or an input. Variables are
+  for non-identifying switches only (`PRODUCTION_ENABLED`, `API_LOCKDOWN`). The same holds for
+  Cloudflare account and zone ids and API tokens once a Cloudflare edge exists
+  ([ADR 0014](../adr/0014-one-central-platform-with-cloudflare-edge.md)): secrets, never variables.
+  `scripts/bootstrap.sh` sets them
+  ([onboarding runbook](../runbooks/azure-onboarding.md#why-secrets-not-variables)); check a change
+  to a deploy or backup workflow by reading the downloaded run log for the values.
 - **`-o none`** on every `az deployment` and on any `az` call whose output is not needed; Bicep
   never outputs secrets.
 - **No `pull_request_target`.** Pull request workflows have no Azure access and no secrets; workflow
