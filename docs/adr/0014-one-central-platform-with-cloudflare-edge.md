@@ -1,9 +1,10 @@
 # ADR 0014: One central platform; Cloudflare edge in front of the .NET API in Germany
 
-- **Status:** Accepted (the edge choice is confirmed or reversed by the spike, see Consequences)
+- **Status:** Accepted
 - **Date:** 2026-11-30
 - **Deciders:** product owner
 - **Supersedes:** [ADR 0001](0001-hosting-azure-static-web-apps.md) for couples' sites
+- **Amends:** [ADR 0002](0002-azure-table-storage.md), [ADR 0004](0004-environments-e2e-test-production.md), [ADR 0006](0006-azure-regions.md), [ADR 0011](0011-client-ip.md)
 
 ## Context
 
@@ -32,24 +33,42 @@ allows (all limits as of that date):
   It resolves host to site to live version, reads the published version from an **R2 bucket in the
   EU jurisdiction**, injects title, preview tags, theme and site JSON into one shared React shell,
   serves photo variants scoped to the host's site, and proxies `/api/*` to the API with an
-  HMAC-signed context. No Azure call sits on the first-paint path (keeps ADR 0003's rule).
+  HMAC-signed context. No Azure call sits on the first-paint path (keeps ADR 0003's rule). The
+  host pointer lives in R2 (strongly consistent), not in Workers KV, whose changes take 60 s or
+  more to appear worldwide and would break the publish and rollback targets.
+- **Edge-to-API trust (risky path, independent review):** the HMAC covers method, path, query,
+  `siteId`, host, a timestamp and a body hash; timestamps within ±60 s, replay rejected through a
+  nonce kept in Table Storage (Flex scales out to several instances); two accepted keys for
+  rotation, secrets in Key Vault and Worker secrets. The signature is checked in middleware before
+  any function, because the Function App's default host stays publicly reachable (`/api/health`
+  is the only unsigned route). The Worker strips client-sent copies of the context headers. The
+  guest's address (`CF-Connecting-IP`) travels inside the signed context and is the trusted source
+  for per-client rate limits ([ADR 0011](0011-client-ip.md) allowed this behind a proxy that
+  overwrites it).
 - **API:** the .NET 10 isolated Functions app moves from SWA-managed Functions to its own Function
   App on **Flex Consumption in Germany West Central**. It trusts the tenant only from the signed
-  edge context.
+  edge context for guest routes; for couple routes (editor, dashboard) it comes from the session's
+  membership for the `siteId` in the route, never from a client-supplied id alone. Editor and
+  sign-in routes are served on the app host only, so the host-only session cookie can never reach a
+  couple-site host.
 - **Data:** Azure Table Storage (PartitionKey = `siteId`) and Blob Storage in Germany West Central
-  ([ADR 0002](0002-azure-table-storage.md) stays).
+  ([ADR 0002](0002-azure-table-storage.md) stays), reached by managed identity (Flex has one), no
+  connection string. [ADR 0017](0017-passes-and-site-settings-are-runtime-data.md) replaces
+  ADR 0002's per-deployment cap and retention rule.
 - **Locations are parameters,** never hard-coded: Bicep `dataLocation`, bucket jurisdiction per
   environment. Rule: Germany where possible, else EU, else ask the owner.
 - **Privacy wording:** "stored in Germany/EU, delivered through a global network, no trackers, no
   third-party requests". Requests in transit are handled at the Cloudflare data centre nearest the
   guest; pinning that to the EU needs Cloudflare Enterprise and is not done (owner, 2026-11-30).
-- **Zone features that inject scripts or cookies stay off** (email obfuscation, Rocket Loader,
+- **Zone features that can add scripts, cookies or third-party requests stay off** (email obfuscation, Rocket Loader,
   Always Online, Speed Brain, Bot Fight Mode, Web Analytics, Zaraz); a bootstrap script sets them, a
   drift check and a Playwright test prove it.
 - **Tenant isolation is tested:** a reflection test requires every API function to declare its
   tenancy kind; another tenant's ids give 404; missing, forged or replayed signatures give 403.
 - **Environments stay** (ADR 0004). e2e and test are pooled stacks with their own cheap sites
-  domain each, because Universal SSL covers one subdomain level only.
+  domain each, because Universal SSL covers one subdomain level only. After the instance repos are
+  retired ([ADR 0015](0015-runtime-publishing-replaces-the-bake.md)) e2e and test serve the demo
+  sites (Anna & Ben and a second fictional couple) plus whatever couples sign up on test.
 
 ## Consequences
 
@@ -57,12 +76,13 @@ allows (all limits as of that date):
 - A second vendor (account, API tokens without OIDC, DPA, outage risk: Cloudflare had a global
   outage on 2025-11-18). The sites domain's DNS also lives there.
 - Flex Consumption scales to zero: the first API call after idle waits for a cold start; guest
-  pages are unaffected. One always-ready instance (about €5.90 a month) removes it; the spike
+  pages are unaffected. One always-ready 512 MB instance (about €5.90 a month) removes it; the spike
   decides.
 - The per-couple SWA stacks, instance repos and bootstrap are retired after the skeleton passes.
 - **Spike gate (2-3 days):** wildcard TLS, routing by host, link cards in WhatsApp, iMessage,
-  Signal and Telegram, LCP at most 2.5 s on Slow 4G, publish to live at most 5 s, zero third-party
-  requests, cold start measured, hosting at most about €17 a month. If a must-have fails, the edge
+  Signal and Telegram, LCP at most 2.5 s on Slow 4G, publish to live (pointer propagation) at most
+  5 s, cache purge by tag works for Worker responses, zero third-party requests, cold start
+  measured, hosting at most about €17 a month. If a must-have fails, the edge
   becomes Azure Front Door with Blob pages; API, data model and renderer stay identical.
 - If beta couples say "processed only in Germany" decides their purchase, the exit is one Azure web
   server in Germany with our own wildcard certificate and no CDN.

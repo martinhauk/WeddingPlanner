@@ -13,11 +13,12 @@ migrating users. Findings of 2026-11-28:
 
 - Microsoft Entra External ID could do it, but users and passwords would live in Microsoft's
   directory (the lock-in to avoid). Login brokers still need our own app registrations at Microsoft,
-  Google and Apple and hold the password hashes, the real lock-in.
+  Google and Apple, and the user directory and identifiers live at the vendor, the real lock-in.
 - Personal Microsoft accounts: app registration "personal accounts only", authority `consumers`;
   `sub` differs per app registration, `oid` does not; the email claim is not trustworthy.
-- Google: stable public `sub`. Apple needs an App Store app for web sign-in (Apple docs), so it is
-  dropped for now.
+- Google: stable public `sub`. Apple needs a paid developer membership and a primary App ID; Apple's
+  guide and a support engineer also say an App Store app is required. Whether an unpublished App ID
+  suffices is unresolved, so Apple is dropped for now and checked with Apple before any work.
 - The ASP.NET Core remote-authentication handlers do not run inside the Functions isolated worker.
 
 ## Decision
@@ -27,11 +28,15 @@ migrating users. Findings of 2026-11-28:
   `Microsoft.IdentityModel.JsonWebTokens`. No tokens of the provider are stored.
 - **Our accounts, no broker.** Tables: Accounts, IdentityIndex (key: hash of issuer + subject,
   insert-only = uniqueness), Sessions, AuthTransactions, Memberships. Never link accounts by email;
-  the contact email is separate and verified by us. For Microsoft store `oid` too, so identities can
-  be re-keyed when the app registration changes (test to production).
-- **Session:** own `__Host-sid` cookie (HttpOnly, Secure, SameSite=Strict), 30 days absolute, 7
-  days idle, revocable; sign-in transaction cookie `__Host-atx` (SameSite=None only if a provider
-  needs `form_post`).
+  the contact email is separate and verified by us. For Microsoft request the `profile` scope and
+  store `oid` too, so identities can be re-keyed when the app registration changes; the account and
+  identity rows are copied from test to production at the switch.
+- **Session:** own `__Host-sid` cookie (HttpOnly, Secure, SameSite=Lax), 30 days absolute, 7 days
+  idle, revocable; stored hashed and replaced at every sign-in. Lax because Strict is not sent on
+  the navigation after the callback redirect or from email links; state-changing routes therefore
+  require an exact Origin check plus a custom header. Sign-in transaction cookie `__Host-atx` is
+  SameSite=Lax (the provider returns by a cross-site GET), None only if a provider needs
+  `form_post`.
 - **Providers by configuration:** a provider registry with one feature flag per provider and a
   small adapter each. Order: Microsoft (consumers), then Google, then email one-time code, then
   passkeys (`Fido2` library); passwords only if couples ask.

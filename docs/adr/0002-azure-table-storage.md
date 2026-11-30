@@ -1,6 +1,6 @@
 # ADR 0002: Store runtime data in Azure Table Storage
 
-- **Status:** Accepted
+- **Status:** Accepted; amended by [ADR 0014](0014-one-central-platform-with-cloudflare-edge.md)
 - **Date:** 2026-11-24
 - **Deciders:** product owner, architecture panel
 

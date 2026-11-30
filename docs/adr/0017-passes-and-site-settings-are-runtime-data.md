@@ -33,7 +33,7 @@ expired → deleted. Defaults (changeable, owner 2026-11-30):
 - **Guest data** (RSVPs, guest lists) is deleted 12 months after the wedding date unless the pass
   is extended.
 
-Payments, later: a hosted checkout of a merchant of record (Paddle first), our `siteId` and
+Payments, later: a hosted checkout of a merchant of record (Paddle is a candidate), our `siteId` and
 `accountId` as metadata, signature-verified webhooks, idempotency by a claim table of event ids, one
 `SyncOrder` that reads the order back; the provider's customer is keyed by `accountId`. Nothing
 joins on email. Purge jobs for expiry and retention are built later; the dates are stored now.
@@ -41,7 +41,12 @@ joins on email. Purge jobs for expiry and retention are built later; the dates a
 ## Consequences
 
 - Per-deployment RSVP settings and the 300-reply cap move to per-site data.
-- Pricing models (one-time pass, add-ons) fit the same grant model.
+- Pricing models (one-time pass, add-ons) fit the same grant model. A merchant of record changes
+  who the seller is, which the legal texts must reflect.
+- `docs/privacy/data-inventory.md` and the privacy notice change in the PR that implements this
+  (today they promise deletion in the third month after the wedding). The purge job ships before
+  the first real couple's earliest deletion date; during the private beta the stricter of the two
+  dates applies.
 
 ## Alternatives considered
 

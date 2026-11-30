@@ -1,6 +1,6 @@
 # ADR 0003: Content and config in a private instance repo, baked into the static build
 
-- **Status:** Superseded by ADR 0015
+- **Status:** Superseded by [ADR 0015](0015-runtime-publishing-replaces-the-bake.md)
 - **Date:** 2026-11-24
 - **Deciders:** product owner, architecture panel
 

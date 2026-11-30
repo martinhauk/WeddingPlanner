@@ -24,14 +24,18 @@ and preview image must be in the HTML itself.
   renderer in a sandboxed iframe receives the draft through `postMessage`; no network round trip.
 - **Publish:** the API freezes the draft; a jobs step validates it with the existing Zod schemas and
   `checkSiteContent`, projects head tags, theme and CSP data per language, writes an immutable
-  `versions/<v>/site.json` to R2 and then flips the host pointer. Target at most 5 s. Rollback and
-  pause are pointer changes. No purge in normal operation; deletion and takedown purge by cache tag.
+  `versions/<v>/site.json` to R2 and then flips the host pointer object (`hosts/<hostname>` in R2). Target at most 5 s. Rollback and
+  pause are pointer changes. No purge in normal operation; deletion and takedown purge by URL, prefix or cache tag.
 - **Delivery** is edge injection ([ADR 0014](0014-one-central-platform-with-cloudflare-edge.md)):
-  one shared shell build for every couple, the site document inline as `application/json`. Server
+  one shared shell build for every couple, the site document inline as `application/json`. Head
+  values are set through HTMLRewriter's escaping text and attribute APIs; the inline JSON escapes
+  `<`, `>`, `&`, U+2028 and U+2029 so `</script>` cannot close the block; the CSP allows no inline
+  script. Couple-controlled text on a shared host is otherwise stored XSS. Server
   rendering is added inside the Worker only if the Lighthouse gate fails.
 - No data lake: a document is 20-100 KB; R2 and Table/Blob are enough.
-- The shell and the document are separate versions; old hashed assets stay in R2 for at least 13
-  months so older published versions keep rendering.
+- The shell and the document are separate versions; each shell build's hashed assets are also
+  copied to R2 and kept at least 13 months, because Static Assets keep only the current
+  deployment's files and older published versions must keep rendering.
 - The private instance repos, `instance.json`, the bake CLI and the CI bake are retired after the
   skeleton passes; the sample instance becomes the demo sites.
 
