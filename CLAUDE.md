@@ -8,6 +8,11 @@ Static Web Apps (Free) with a .NET 10 isolated Functions API and Azure Table Sto
 is public.** It holds generic code, infrastructure and one fictional sample instance. Real content for a
 deployment lives in a private instance repo and never enters this repo.
 
+**Direction:** the repo is moving to one central multi-tenant platform (a Cloudflare edge, runtime
+publishing, own login; [ADR 0014](docs/adr/0014-one-central-platform-with-cloudflare-edge.md) to
+[0018](docs/adr/0018-private-beta-on-test-public-beta-on-production.md)). Until the walking skeleton
+passes, the text below describes the current one-deployment-per-couple setup.
+
 ## Read first
 
 1. The tracker issue of your work package and the lead's brief. The issue's acceptance criteria are

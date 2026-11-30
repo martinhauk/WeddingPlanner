@@ -1,6 +1,6 @@
 # ADR 0004: Build once, promote through e2e → test → production
 
-- **Status:** Accepted; amended by [ADR 0012](0012-production-off-until-first-customer.md)
+- **Status:** Accepted; amended by [ADR 0012](0012-production-off-until-first-customer.md), [ADR 0014](0014-one-central-platform-with-cloudflare-edge.md) and [ADR 0018](0018-private-beta-on-test-public-beta-on-production.md)
   (production is switched off until the first customer)
 - **Date:** 2026-11-24
 - **Deciders:** product owner, architecture panel

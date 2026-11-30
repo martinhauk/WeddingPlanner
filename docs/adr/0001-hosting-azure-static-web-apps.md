@@ -1,6 +1,6 @@
 # ADR 0001: Host on Azure Static Web Apps Free with a managed .NET 10 isolated API
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR 0014](0014-one-central-platform-with-cloudflare-edge.md) (hosting) and [ADR 0016](0016-couples-sign-in-with-our-own-openid-connect-client.md) (admin sign-in)
 - **Date:** 2026-11-24
 - **Deciders:** product owner, architecture panel
 

@@ -1,6 +1,6 @@
 # ADR 0005: Per-environment feature flags enforced in UI and API
 
-- **Status:** Accepted
+- **Status:** Accepted; amended by [ADR 0017](0017-passes-and-site-settings-are-runtime-data.md)
 - **Date:** 2026-11-24
 - **Deciders:** product owner, architecture panel
 

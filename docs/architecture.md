@@ -10,6 +10,18 @@ it are recorded in [`adr/`](adr/README.md). The repository is **public** and sup
 deployments: it contains generic code, infrastructure and one fictional sample instance (Anna & Ben),
 never real content or personal data ([repo hygiene](conventions/repo-hygiene.md)).
 
+> **Direction (ADRs 0014-0018, 2026-11-30):** the product is moving from one deployment per couple
+> to **one central platform** where a couple is data: a Cloudflare edge serves every couple's site
+> under a wildcard subdomain, couples edit and publish at runtime, sign in with their own accounts,
+> and the API runs on Azure Functions Flex in Germany. This document describes the **current**
+> one-deployment model, which stays in place until the walking skeleton passes; sections that the
+> new ADRs supersede (hosting, content bake, instance repos, admin sign-in) are replaced then.
+> See [ADR 0014](adr/0014-one-central-platform-with-cloudflare-edge.md),
+> [0015](adr/0015-runtime-publishing-replaces-the-bake.md),
+> [0016](adr/0016-couples-sign-in-with-our-own-openid-connect-client.md),
+> [0017](adr/0017-passes-and-site-settings-are-runtime-data.md),
+> [0018](adr/0018-private-beta-on-test-public-beta-on-production.md).
+
 ## 1. Decisions at a glance
 
 | Area            | Decision                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |

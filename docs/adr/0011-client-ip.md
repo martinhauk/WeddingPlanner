@@ -1,6 +1,6 @@
 # ADR 0011: No client-IP header on the managed API; rate limits trust no header by default
 
-- **Status:** Accepted
+- **Status:** Accepted; amended by [ADR 0014](0014-one-central-platform-with-cloudflare-edge.md)
 - **Date:** 2026-11-26
 - **Deciders:** owner (product owner), lead agent
 
