@@ -3,8 +3,8 @@
 # monthly budget and ONE cost anomaly alert for the whole Azure subscription, which holds the
 # e2e, test and production environments (infra/bootstrap/cost.bicep).
 #
-# Run by the owner on their own machine after `scripts/bootstrap.sh --env production`, signed in
-# with `az login` as Owner of the subscription. Never run by CI. Idempotent: every re-run
+# Run by the owner on their own machine after `scripts/bootstrap.sh --env test` (or production),
+# signed in with `az login` as Owner of the subscription. Never run by CI. Idempotent: every re-run
 # converges to the same state and extends the anomaly alert to one year ahead. It prints names and
 # dates only, never the alert emails, the budget amount or any id.
 #
@@ -17,14 +17,18 @@
 #   --instance DIR       local checkout of the private instance repo (required); its instance.json
 #                        provides slug, budgetAmount (default 10, in the billing currency),
 #                        alertEmails and dataLocation
+#   --env ENV            the environment whose action group receives the budget alerts: test
+#                        (default) or production. Production is switched off until there is a
+#                        customer (ADR 0012), so the default is the one that always exists; pass
+#                        --env production once production is on and you want its action group
 #   --subscription ID    Azure subscription id (default: the current `az account`)
 #   -h, --help           show this help
 #
 # What a run does, for the slug from instance.json:
 #   1. Checks first, changing nothing if one fails: instance.json, the Azure sign-in, the
 #      subscription state, the Microsoft.Consumption and Microsoft.CostManagement providers, and
-#      the production action group ag-<slug>-production in rg-<slug>-production-ops (both created
-#      by scripts/bootstrap.sh --env production).
+#      the action group ag-<slug>-<env> in rg-<slug>-<env>-ops (both created by
+#      scripts/bootstrap.sh --env <env>).
 #   2. Reads the existing budget budget-<slug> and anomaly alert anomaly-<slug>, to reuse their
 #      start dates (a budget's start date cannot move to a later month).
 #   3. Deploys infra/bootstrap/cost.bicep at subscription scope (deployment bootstrap-cost-<slug>,
@@ -35,6 +39,8 @@
 # Docs: docs/cost-and-abuse.md
 set -euo pipefail
 
+ENV_NAMES="test production"
+DEFAULT_ENV="test"
 SLUG_REGEX='^wed[0-9a-z]{3,8}$'
 GUID_REGEX='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
 DEFAULT_DATA_LOCATION="germanywestcentral"
@@ -57,6 +63,7 @@ TEMPLATE="$REPO_ROOT/infra/bootstrap/cost.bicep"
 
 INSTANCE_DIR=""
 SUBSCRIPTION=""
+ENV_NAME="$DEFAULT_ENV"
 
 INSTANCE_FILE=""
 SLUG=""
@@ -135,9 +142,10 @@ exit_not_ready() {
 parse_args() {
   while [ $# -gt 0 ]; do
     case "$1" in
-      --instance | --subscription)
+      --instance | --subscription | --env)
         [ $# -ge 2 ] || die "$1 needs a value"
         case "$1" in
+          --env) ENV_NAME=$2 ;;
           --instance) INSTANCE_DIR=$2 ;;
           --subscription) SUBSCRIPTION=$2 ;;
         esac
@@ -157,6 +165,10 @@ preflight() {
   if [ "${GITHUB_ACTIONS:-}" = "true" ] || [ "${CI:-}" = "true" ]; then
     die "this script is run by the owner, never by CI"
   fi
+  case " $ENV_NAMES " in
+    *" $ENV_NAME "*) ;;
+    *) die "--env must be one of: $ENV_NAMES" ;;
+  esac
   [ -n "$INSTANCE_DIR" ] || die "--instance <dir> is required: a local checkout of the private instance repo"
   if [ -n "$SUBSCRIPTION" ]; then
     matches "$SUBSCRIPTION" "$GUID_REGEX" || die "--subscription must be a subscription id (GUID)"
@@ -218,8 +230,8 @@ read_instance() {
 
   BUDGET="budget-$SLUG"
   ANOMALY_ALERT="anomaly-$SLUG"
-  ACTION_GROUP="ag-$SLUG-production"
-  OPS_RG="rg-$SLUG-production-ops"
+  ACTION_GROUP="ag-$SLUG-$ENV_NAME"
+  OPS_RG="rg-$SLUG-$ENV_NAME-ops"
   DEPLOYMENT_NAME="bootstrap-cost-$SLUG"
   if jq -e 'has("budgetAmount")' "$INSTANCE_FILE" >/dev/null; then
     ok "slug $SLUG, budgetAmount set, $(printf '%s' "$EMAILS_JSON" | jq length) alert email(s)"
@@ -264,19 +276,19 @@ azure_preflight() {
       die "cannot read the registration state of $ns"
     }
     [ "$state" = "Registered" ] ||
-      die "$ns is ${state:-NotRegistered}. Run scripts/bootstrap.sh --env production --instance <dir> first (it registers the providers), then re-run."
+      die "$ns is ${state:-NotRegistered}. Run scripts/bootstrap.sh --env $ENV_NAME --instance <dir> first (it registers the providers), then re-run."
   done
   ok "providers Microsoft.Consumption and Microsoft.CostManagement registered"
 
   if ! az monitor action-group show --name "$ACTION_GROUP" --resource-group "$OPS_RG" \
     --subscription "$SUB_ID" -o none --only-show-errors 2>"$TMP_DIR/stderr"; then
     if grep -Eqi 'ResourceNotFound|ResourceGroupNotFound|was not found|could not be found' "$TMP_DIR/stderr"; then
-      die "the production action group $ACTION_GROUP (in $OPS_RG) does not exist. Run scripts/bootstrap.sh --env production --instance <dir> first, then re-run this script."
+      die "the $ENV_NAME action group $ACTION_GROUP (in $OPS_RG) does not exist. Run scripts/bootstrap.sh --env $ENV_NAME --instance <dir> first (or pass --env for an environment that exists), then re-run this script."
     fi
     show_stderr
-    die "cannot read the production action group $ACTION_GROUP"
+    die "cannot read the $ENV_NAME action group $ACTION_GROUP"
   fi
-  ok "production action group $ACTION_GROUP exists"
+  ok "$ENV_NAME action group $ACTION_GROUP exists"
 }
 
 # read_existing: the start dates of an existing budget and anomaly alert, and other guardrails in
@@ -352,12 +364,13 @@ write_parameters() {
   (
     umask 077
     jq -n \
-      --arg slug "$SLUG" --argjson amount "$BUDGET_AMOUNT" --arg budgetStart "$BUDGET_START" \
+      --arg slug "$SLUG" --arg env "$ENV_NAME" --argjson amount "$BUDGET_AMOUNT" --arg budgetStart "$BUDGET_START" \
       --arg alertStart "$ALERT_START" --arg alertEnd "$ALERT_END" --argjson emails "$EMAILS_JSON" '{
         "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
         contentVersion: "1.0.0.0",
         parameters: {
           deploymentSlug: {value: $slug},
+          actionGroupEnvironment: {value: $env},
           budgetAmount: {value: $amount},
           budgetStartDate: {value: $budgetStart},
           alertReceivers: {value: {emails: $emails}},

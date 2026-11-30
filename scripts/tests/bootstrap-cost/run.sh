@@ -8,7 +8,8 @@
 # Covered: fresh and repeated (idempotent) runs, the reuse of the budget and anomaly alert start
 # dates, the one-year end date of the anomaly alert, every precondition that must stop the script
 # before it deploys (instance.json, arguments, CI, Azure sign-in, subscription state, providers,
-# the production action group), the "subscription not ready" detection with exit status 75, error
+# the action group of the chosen environment), production off (only the test action group exists,
+# the default) and production on (--env production), the "subscription not ready" detection with exit status 75, error
 # redaction, and that no email, amount or id is ever printed and the temporary files are deleted.
 #
 # The template part compiles infra/bootstrap/cost.bicep with the local Bicep (`az bicep`, no
@@ -139,12 +140,16 @@ check "deploys cost.bicep at subscription scope with a fixed name in dataLocatio
   "deployment sub create --name bootstrap-cost-wedx7k2p9 --location germanywestcentral --subscription $SUB --template-file $TEMPLATE"
 check "deploys with -o none" az_called "-o none --only-show-errors"
 check "deploys once" [ "$(az_count 'deployment sub create')" -eq 1 ]
-check "checks the production action group in the production ops RG, -o none" az_called \
-  "monitor action-group show --name ag-wedx7k2p9-production --resource-group rg-wedx7k2p9-production-ops --subscription $SUB -o none"
+check "checks the test action group in the test ops RG, -o none (default environment)" az_called \
+  "monitor action-group show --name ag-wedx7k2p9-test --resource-group rg-wedx7k2p9-test-ops --subscription $SUB -o none"
+check "does not look at the production action group" az_not_called "production"
 check "only reads besides the one deployment" [ "$(grep -cvE '^az (account show|rest --method get|provider show|monitor action-group show|deployment sub create) ' "$AZ_LOG")" -eq 0 ]
 check "checks both cost providers" [ "$(az_count 'provider show --namespace Microsoft.C')" -eq 2 ]
 check "parameters: exactly the template's parameters" params_true \
-  '.parameters | keys == ["alertReceivers", "anomalyAlertEndDate", "anomalyAlertStartDate", "budgetAmount", "budgetStartDate", "deploymentSlug"]'
+  '.parameters | keys == ["actionGroupEnvironment", "alertReceivers", "anomalyAlertEndDate", "anomalyAlertStartDate", "budgetAmount", "budgetStartDate", "deploymentSlug"]'
+check "parameters: the budget notifies the test action group" params_true \
+  '.parameters.actionGroupEnvironment.value == "test"'
+check "reports the action group" output_has "test action group ag-wedx7k2p9-test exists"
 check "parameters: slug and budgetAmount (a number) from instance.json" params_true \
   '.parameters | .deploymentSlug.value == "wedx7k2p9" and .budgetAmount.value == 37'
 check "parameters: alert emails, de-duplicated" params_true \
@@ -283,8 +288,12 @@ run "$FIXTURES/az.fresh.json" --instance "$WORK"
 check "--instance must contain instance.json" refused "instance.json (--instance) not found"
 run "$FIXTURES/az.fresh.json" --instance "$INSTANCE" --subscription not-a-guid
 check "--subscription must be a GUID" refused "--subscription must be"
-run "$FIXTURES/az.fresh.json" --instance "$INSTANCE" --env production
+run "$FIXTURES/az.fresh.json" --instance "$INSTANCE" --bogus
 check "unknown argument" refused "unknown argument"
+run "$FIXTURES/az.fresh.json" --instance "$INSTANCE" --env e2e
+check "--env must be test or production" refused "--env must be one of: test production"
+run "$FIXTURES/az.fresh.json" --instance "$INSTANCE" --env
+check "--env needs a value" refused "--env needs a value"
 run "$FIXTURES/az.fresh.json" --help
 check "--help prints the usage" [ "$STATUS" -eq 0 ]
 check "--help mentions exit status 75" output_has "75 Cost Management is not ready"
@@ -329,24 +338,82 @@ test_case "Azure: providers not registered"
 state=$(variant az.fresh.json '.providers["Microsoft.CostManagement"] = "Registering"')
 run "$state" --instance "$INSTANCE"
 check "exits 1" status_is 1
-check "points to the production bootstrap" output_has "scripts/bootstrap.sh --env production"
+check "points to the bootstrap of the chosen environment" output_has "scripts/bootstrap.sh --env test"
 check "no deployment" no_deployment
 
-test_case "Azure: the production ops resource group does not exist yet"
+test_case "Azure: the test ops resource group does not exist yet (default environment)"
 state=$(variant az.fresh.json '.actionGroups = {}')
 run "$state" --instance "$INSTANCE"
 check "exits 1" status_is 1
-check "names the missing action group" output_has "ag-wedx7k2p9-production (in rg-wedx7k2p9-production-ops) does not exist"
-check "points to the production bootstrap" output_has "Run scripts/bootstrap.sh --env production --instance <dir> first"
+check "names the missing action group" output_has "ag-wedx7k2p9-test (in rg-wedx7k2p9-test-ops) does not exist"
+check "points to the test bootstrap" output_has "Run scripts/bootstrap.sh --env test --instance <dir> first"
 check "no Cost Management calls" az_not_called "Microsoft.Consumption/budgets"
 check "no deployment" no_deployment
 
-test_case "Azure: only the e2e and test action groups exist"
-state=$(variant az.fresh.json '.actionGroups = {"rg-wedx7k2p9-production-ops/ag-other": "global"}')
+test_case "Azure: another action group in the test ops RG is not the one"
+state=$(variant az.fresh.json '.actionGroups = {"rg-wedx7k2p9-test-ops/ag-other": "global"}')
 run "$state" --instance "$INSTANCE"
 check "exits 1" status_is 1
-check "points to the production bootstrap" output_has "scripts/bootstrap.sh --env production"
+check "points to the test bootstrap" output_has "scripts/bootstrap.sh --env test"
 check "no deployment" no_deployment
+
+# ---------------------------------------------------------------------------------------------
+# Production off (ADR 0012): its resource groups and action group are deleted, only test is left.
+# The bug of the issue: the budget used to point at the deleted production action group.
+test_case "production off: the default run succeeds and moves the budget to the test action group"
+state=$(variant az.configured.json '.actionGroups = {"rg-wedx7k2p9-test-ops/ag-wedx7k2p9-test": "germanywestcentral"}
+  | .budgets[0].properties.notifications.Actual_GreaterThan_10_Percent.contactGroups = ["ag-wedx7k2p9-production"]')
+run "$state" --instance "$INSTANCE"
+check "exits 0" status_is 0
+check "checks one action group only" [ "$(az_count 'monitor action-group show')" -eq 1 ]
+check "never asks for the production action group" az_not_called "ag-wedx7k2p9-production"
+check "deploys once" [ "$(az_count 'deployment sub create')" -eq 1 ]
+check "parameters: the budget notifies the test action group" params_true \
+  '.parameters.actionGroupEnvironment.value == "test"'
+check "the budget in the subscription now points at the test action group" \
+  json_true "$(cat "$AZ_STATE")" \
+  '.budgets[] | select(.name == "budget-wedx7k2p9") | .properties.notifications.Actual_GreaterThan_10_Percent.contactGroups == ["ag-wedx7k2p9-test"]'
+check "reports an update of the existing budget" output_has "updated budget-wedx7k2p9"
+check "the summary names the test action group" output_has "ag-wedx7k2p9-test and the subscription Owner role"
+check "no warnings" output_lacks "warning"
+
+test_case "production off: --env production stops with a clear message"
+run "$state" --instance "$INSTANCE" --env production
+check "exits 1" status_is 1
+check "names the missing production action group" output_has "production action group ag-wedx7k2p9-production (in rg-wedx7k2p9-production-ops) does not exist"
+check "points to the production bootstrap or another --env" output_has "Run scripts/bootstrap.sh --env production --instance <dir> first (or pass --env"
+check "no deployment" no_deployment
+
+# Production on: both environments exist.
+test_case "production on: --env production uses the production action group"
+run "$FIXTURES/az.fresh.json" --instance "$INSTANCE" --env production
+check "exits 0" status_is 0
+check "checks the production action group in the production ops RG, -o none" az_called \
+  "monitor action-group show --name ag-wedx7k2p9-production --resource-group rg-wedx7k2p9-production-ops --subscription $SUB -o none"
+check "does not check the test action group" az_not_called "ag-wedx7k2p9-test"
+check "parameters: the budget notifies the production action group" params_true \
+  '.parameters.actionGroupEnvironment.value == "production"'
+check "reports the action group" output_has "production action group ag-wedx7k2p9-production exists"
+check "the budget in the subscription points at the production action group" \
+  json_true "$(cat "$AZ_STATE")" \
+  '.budgets[] | select(.name == "budget-wedx7k2p9") | .properties.notifications.Actual_GreaterThan_10_Percent.contactGroups == ["ag-wedx7k2p9-production"]'
+check "the summary names the production action group" output_has "ag-wedx7k2p9-production and the subscription Owner role"
+check "prints no ids, emails or the amount" private_output
+
+test_case "production on: a run without --env still uses test"
+run "$FIXTURES/az.fresh.json" --instance "$INSTANCE"
+check "exits 0" status_is 0
+check "parameters: the budget notifies the test action group" params_true \
+  '.parameters.actionGroupEnvironment.value == "test"'
+
+test_case "only production exists: the default run points to --env production"
+state=$(variant az.fresh.json '.actionGroups = {"rg-wedx7k2p9-production-ops/ag-wedx7k2p9-production": "germanywestcentral"}')
+run "$state" --instance "$INSTANCE"
+check "exits 1" status_is 1
+check "suggests passing --env" output_has "or pass --env for an environment that exists"
+check "no deployment" no_deployment
+run "$state" --instance "$INSTANCE" --env production
+check "--env production works" status_is 0
 
 # ---------------------------------------------------------------------------------------------
 test_case "not ready: the deployment is rejected for a new subscription"

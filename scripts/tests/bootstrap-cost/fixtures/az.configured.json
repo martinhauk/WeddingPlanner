@@ -11,6 +11,7 @@
     "Microsoft.CostManagement": "Registered"
   },
   "actionGroups": {
+    "rg-wedx7k2p9-test-ops/ag-wedx7k2p9-test": "germanywestcentral",
     "rg-wedx7k2p9-production-ops/ag-wedx7k2p9-production": "germanywestcentral"
   },
   "budgets": [

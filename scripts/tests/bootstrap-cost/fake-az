@@ -151,7 +151,8 @@ case "$command" in
           name: $b,
           properties: {category: "Cost", amount: $p.budgetAmount.value, timeGrain: "Monthly",
             timePeriod: {startDate: $p.budgetStartDate.value},
-            notifications: {"Actual_GreaterThan_10_Percent": {contactEmails: $p.alertReceivers.value.emails}}}
+            notifications: {"Actual_GreaterThan_10_Percent": {contactEmails: $p.alertReceivers.value.emails,
+              contactGroups: [("ag-" + $p.deploymentSlug.value + "-" + $p.actionGroupEnvironment.value)]}}}
         }])
       | .scheduledActions = ([(.scheduledActions // [])[] | select(.name != $a)] + [{
           name: $a, kind: "InsightAlert",
