@@ -212,6 +212,9 @@ cleanly ("has no Azure secrets yet"). Order that avoids any gap:
    gh variable delete <NAME> --env backup-<env>   # AZURE_RESOURCE_GROUP, INSTANCE_REPO (not on backup-<env>)
    ```
 
+Delete the old variables before any re-run with step-debug logging enabled: the runner's expression
+trace can print the operands of the gate's `vars.AZURE_CLIENT_ID != ''`.
+
 Older workflow runs still show the values in their logs: delete them in the Actions tab (or with
 `gh run delete <id>`) if that matters to you.
 

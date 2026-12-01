@@ -7,13 +7,15 @@
 # ids, the resource group and the instance repo from SECRETS, and a reusable workflow only receives
 # a secret the caller passes by name (otherwise it is an empty string, and the deploy skips green).
 # The rules, checked on .github/workflows/*.yml:
-#   1. No `vars.AZURE_*` and no `vars.INSTANCE_REPO`. The one exception is the gate's
+#   1. No `vars.AZURE_*` and no `vars.INSTANCE_REPO` (any letter case, also `vars['AZURE_...']`).
+#      The one exception is exactly the gate's line
 #      `HAS_OLD_VARIABLES: ${{ vars.AZURE_CLIENT_ID != '' }}` (prints only true or false).
 #   2. Every secret that _deploy-environment.yml reads is passed by name by every job of deploy.yml
 #      that calls it (INSTANCE_REPO and INSTANCE_REPO_DEPLOY_KEY only by the jobs with
 #      `instance-source: repo`), and no job uses `secrets: inherit`.
-#   3. No `run:` body contains `${{ secrets.` or `${{ vars.` (the step header would print the
-#      expanded script before any mask). Pass the value through `env:` instead.
+#   3. No `run:` body uses a `secrets` or `vars` expression, in any form (`${{ secrets.X }}`,
+#      `${{ format(..., vars.X) }}`, `${{ a && secrets.X }}`): the step header prints the expanded
+#      script before any mask. Pass the value through `env:` instead.
 # The tests run the checks on the real workflows (they must pass) and on mutated copies (each
 # mutation must be caught, with a message that names the problem).
 #
@@ -43,8 +45,8 @@ check_vars() {
   for file in "$1"/*.yml; do
     awk -v f="${file##*/}" '
       /^[[:space:]]*#/ { next }
-      /vars\.(AZURE_[A-Za-z_]*|INSTANCE_REPO)/ {
-        if ($0 !~ /^[[:space:]]*HAS_OLD_VARIABLES: \$\{\{ vars\.AZURE_CLIENT_ID != [^}]*\}\}[[:space:]]*$/) {
+      tolower($0) ~ /vars(\.|\[.)(azure_|instance_repo)/ {
+        if ($0 !~ /^[[:space:]]*HAS_OLD_VARIABLES: \$\{\{ vars\.AZURE_CLIENT_ID != \047\047 \}\}[[:space:]]*$/) {
           printf "%s:%d: an identifier read from a variable (use a secret): %s\n", f, NR, $0
         }
       }' "$file"
@@ -57,7 +59,7 @@ check_run_bodies() {
   for file in "$1"/*.yml; do
     awk -v f="${file##*/}" '
       function flag(text) {
-        if (text ~ /\$\{\{[[:space:]]*(secrets|vars)\./) {
+        if (tolower(text) ~ /\$\{\{.*(secrets|vars)(\.|\[)/) {
           printf "%s:%d: secrets or vars expression inside a run script (pass it through env): %s\n", f, NR, text
         }
       }
@@ -204,6 +206,8 @@ run_check "$WORKFLOWS"
 check "follow all three rules" passes
 check "the callee reads the five identifiers as secrets" \
   [ "$(grep -vE '^[[:space:]]*#' "$WORKFLOWS/$CALLEE" | grep -oE 'secrets\.(AZURE_[A-Z_]+|INSTANCE_REPO)\b' | sort -u | wc -l | tr -d ' ')" -eq 5 ]
+check "the callee job keeps its environment (without it the secrets are empty and the deploy skips green)" \
+  grep -qF 'environment: ${{ inputs.environment }}' "$WORKFLOWS/$CALLEE"
 check "deploy.yml has three jobs calling the callee" \
   [ "$(grep -c 'uses: ./.github/workflows/_deploy-environment.yml' "$WORKFLOWS/$CALLER")" -eq 3 ]
 
@@ -231,6 +235,21 @@ printf '%s\n' 'name: other' 'on: push' 'jobs:' '  a:' '    runs-on: ubuntu-lates
   '      - run: echo ok' '        env:' '          HAS_OLD_VARIABLES: ${{ vars.AZURE_TENANT_ID != '"''"' }}' >"$dir/other.yml"
 run_check "$dir"
 check "the gate exception covers only AZURE_CLIENT_ID" fails
+
+dir=$(fresh_copy)
+replace_in "$dir/$CALLEE" "HAS_OLD_VARIABLES: \${{ vars.AZURE_CLIENT_ID != '' }}" "HAS_OLD_VARIABLES: \${{ vars.AZURE_CLIENT_ID != 'x' && vars.AZURE_CLIENT_ID }}"
+run_check "$dir"
+check "the gate exception is exactly one line (a widened expression is caught)" fails
+
+dir=$(fresh_copy)
+replace_in "$dir/backup.yml" 'RESOURCE_GROUP: ${{ secrets.AZURE_RESOURCE_GROUP }}' "RESOURCE_GROUP: \${{ vars['AZURE_RESOURCE_GROUP'] }}"
+run_check "$dir"
+check "the bracket form vars['AZURE_...'] is caught" fails
+
+dir=$(fresh_copy)
+replace_in "$dir/backup.yml" 'RESOURCE_GROUP: ${{ secrets.AZURE_RESOURCE_GROUP }}' 'RESOURCE_GROUP: ${{ VARS.azure_resource_group }}'
+run_check "$dir"
+check "another letter case is caught" fails
 
 test_case "rule 2: a secret the caller does not pass"
 dir=$(fresh_copy)
@@ -277,6 +296,16 @@ insert_after "$dir/backup.yml" '-z "[$]RESOURCE_GROUP"' '          echo "${{ sec
 run_check "$dir"
 check "a secrets expression in a multi-line run is caught" fails
 check "names the rule" reports "inside a run script"
+
+dir=$(fresh_copy)
+insert_after "$dir/backup.yml" '-z "[$]RESOURCE_GROUP"' '          echo "${{ format('"'"'{0}'"'"', secrets.AZURE_TENANT_ID) }}"'
+run_check "$dir"
+check "a secret inside format() in a run script is caught" fails
+
+dir=$(fresh_copy)
+insert_after "$dir/backup.yml" '-z "[$]RESOURCE_GROUP"' '          echo "${{ github.ref && secrets.AZURE_TENANT_ID }}"'
+run_check "$dir"
+check "a secret inside an && expression in a run script is caught" fails
 
 dir=$(fresh_copy)
 printf '%s\n' 'name: other' 'on: push' 'jobs:' '  a:' '    runs-on: ubuntu-latest' '    steps:' \

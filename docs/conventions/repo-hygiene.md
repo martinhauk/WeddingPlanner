@@ -47,11 +47,12 @@ Use only these fictional people and obviously fictional details:
   ([ADR 0014](../adr/0014-one-central-platform-with-cloudflare-edge.md)): secrets, never variables.
   `scripts/bootstrap.sh` sets them
   ([onboarding runbook](../runbooks/azure-onboarding.md#why-secrets-not-variables)). A reusable
-  workflow receives an environment secret only if its caller passes it by name
-  (`NAME: ${{ secrets.NAME }}`, never `secrets: inherit`); never put `${{ secrets.* }}` or
-  `${{ vars.* }}` inside a `run:` script (the step header prints the expanded script). Both rules
-  are checked by `scripts/ci/tests/workflow-secrets.test.sh`; check a change to a deploy or backup
-  workflow by also reading the downloaded run log for the values.
+  workflow receives an environment secret only if its caller passes it; this repo's rule is to pass
+  each one **by name** (`NAME: ${{ secrets.NAME }}`) and never to use `secrets: inherit` (GitHub
+  would deliver environment secrets that way too, but it also hands over every other secret).
+  Never put a `secrets` or `vars` expression inside a `run:` script (the step header prints the
+  expanded script). Both rules are checked by `scripts/ci/tests/workflow-secrets.test.sh`; check a
+  change to a deploy or backup workflow by also reading the downloaded run log for the values.
 - **`-o none`** on every `az deployment` and on any `az` call whose output is not needed; Bicep
   never outputs secrets.
 - **No `pull_request_target`.** Pull request workflows have no Azure access and no secrets; workflow

@@ -156,7 +156,8 @@ Full text: [`docs/conventions/repo-hygiene.md`](docs/conventions/repo-hygiene.md
   María-José García, Jürgen Müller, with `example.com` addresses.
 - No personal data or secrets in the repo, logs or CI artifacts. Never print hostnames or tokens; mask
   them in workflows (`::add-mask::`). Infrastructure identifiers (Azure ids, resource names, slug,
-  instance repo; later Cloudflare ids) are environment secrets, never variables; see
+  instance repo; later Cloudflare ids) come from environment secrets or are derived in a step and
+  masked, never from variables; see
   [`docs/conventions/repo-hygiene.md`](docs/conventions/repo-hygiene.md).
 - `az deployment … -o none` on every deployment; Bicep never outputs secrets.
 - No `pull_request_target` workflows.
