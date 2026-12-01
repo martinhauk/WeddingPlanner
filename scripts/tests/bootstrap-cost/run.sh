@@ -9,8 +9,9 @@
 # dates, the one-year end date of the anomaly alert, every precondition that must stop the script
 # before it deploys (instance.json, arguments, CI, Azure sign-in, subscription state, providers,
 # the action group of the chosen environment), production off (only the test action group exists,
-# the default) and production on (--env production), the "subscription not ready" detection with exit status 75, error
-# redaction, and that no email, amount or id is ever printed and the temporary files are deleted.
+# the default) and production on (--env production), the "subscription not ready" detection with
+# exit status 75, error redaction, and that no email, amount or id is ever printed and the
+# temporary files are deleted.
 #
 # The template part compiles infra/bootstrap/cost.bicep with the local Bicep (`az bicep`, no
 # Azure login): build and lint must report no diagnostics, and the compiled template must meet the
@@ -427,6 +428,13 @@ check "shows how to re-run" output_has "scripts/bootstrap-cost.sh --instance <in
 check "no raw error" output_lacks "DeploymentFailed"
 check "prints no ids, emails or the amount" private_output
 check "deletes its temporary files" no_temp_files
+
+test_case "not ready: the retry hint keeps --env production"
+state=$(variant az.fresh.json '.deploymentFailures = 1
+  | .deploymentError = "ERROR: (DataNotAvailable) Cost data is not available yet."')
+run "$state" --instance "$INSTANCE" --env production
+check "exits 75" status_is 75
+check "shows how to re-run with the same environment" output_has "--instance <instance checkout> --env production"
 
 for message in \
   "(DataNotAvailable) Cost data is not available yet." \

@@ -247,6 +247,9 @@ The script is idempotent; re-run it whenever `budgetAmount` or `alertEmails` cha
 - **Anomaly alert end date:** Cost Management accepts an end date at most one year ahead, so each
   run extends the alert to one year from today and the summary prints the new expiry date. **Re-run
   the script at least once a year**; an expired alert sends nothing.
+- **`--env` is not sticky:** every run sets the budget's action group from `--env` (default
+  `test`). If you chose `--env production`, pass it on every re-run, or the budget moves back to the
+  test action group.
 
 ### When the subscription is not ready yet
 

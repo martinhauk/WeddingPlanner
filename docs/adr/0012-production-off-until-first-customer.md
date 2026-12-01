@@ -1,6 +1,6 @@
 # ADR 0012: Product pivot: no live customer; production off; e2e and test run on the fictional couple
 
-- **Status:** Accepted; amended by [ADR 0018](0018-private-beta-on-test-public-beta-on-production.md)
+- **Status:** Accepted; amended by [ADR 0018](0018-private-beta-on-test-public-beta-on-production.md) (issue #126: the budget no longer needs production's action group, see [cost and abuse](../cost-and-abuse.md))
 - **Date:** 2026-11-28
 - **Deciders:** product owner
 - **Amends:** [ADR 0004](0004-environments-e2e-test-production.md)
@@ -50,10 +50,8 @@ The environments:
 - **production** is removed by the owner: its Azure app resource group, its two identities, and the
   GitHub Environments `production` and `backup-production`. The subscription-level pieces stay: the
   custom role "WeddingPlanner Backup Writer" (test uses it), and the budget and anomaly alert of
-  `scripts/bootstrap-cost.sh`. The budget notifies the action group of an environment that exists
-  (`--env`, default `test`; issue #126), so production's ops resource group and action group may be
-  removed with the rest of production. Re-run the script once before removing them if the budget
-  still points at `ag-<slug>-production`.
+  `scripts/bootstrap-cost.sh`. The budget notifies the action group in
+  `rg-<slug>-production-ops`, so that resource group and its action group stay as well.
 
 The approval rule of ADR 0004 still holds whenever production is on: every production deploy waits
 for the owner.
@@ -64,8 +62,7 @@ for the owner.
 1. `scripts/github/setup-repo.sh`: creates `production` with the owner as required reviewer.
 2. `scripts/bootstrap.sh --env production --instance <instance checkout>`: Azure core, identities,
    environment variables, deploy key and `backup-production`.
-3. `scripts/bootstrap-cost.sh --instance <instance checkout>` if the budget or its emails changed
-   (`--env production` to move the budget alerts to the production action group).
+3. `scripts/bootstrap-cost.sh --instance <instance checkout>` if the budget or its emails changed.
 4. `gh variable set PRODUCTION_ENABLED --body true` (repository variable), then merge or start
    `deploy` with `environment: production`, and approve it.
 5. After the first deploy: the repository secret `UPTIME_HOST_PRODUCTION`.

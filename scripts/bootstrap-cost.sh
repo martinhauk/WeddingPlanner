@@ -130,7 +130,7 @@ exit_not_ready() {
     printf '  A new subscription can take up to 48 hours before budgets and anomaly alerts work.\n'
     printf '  Nothing else waits for this step: bootstrap.sh and the deploys work without it.\n'
     printf '  Re-run later, for example once a day, until it succeeds:\n'
-    printf '    scripts/bootstrap-cost.sh --instance <instance checkout>\n'
+    printf '    scripts/bootstrap-cost.sh --instance <instance checkout> --env %s\n' "$ENV_NAME"
     printf '  Still failing after 48 hours? See docs/cost-and-abuse.md, Troubleshooting.\n'
   } >&2
   exit "$EXIT_NOT_READY"
@@ -165,8 +165,8 @@ preflight() {
   if [ "${GITHUB_ACTIONS:-}" = "true" ] || [ "${CI:-}" = "true" ]; then
     die "this script is run by the owner, never by CI"
   fi
-  case " $ENV_NAMES " in
-    *" $ENV_NAME "*) ;;
+  case "$ENV_NAME" in
+    test | production) ;;
     *) die "--env must be one of: $ENV_NAMES" ;;
   esac
   [ -n "$INSTANCE_DIR" ] || die "--instance <dir> is required: a local checkout of the private instance repo"
