@@ -85,7 +85,8 @@ allows (all limits as of that date):
   Signal and Telegram, LCP at most 2.5 s on Slow 4G, publish to live (pointer propagation) at most
   5 s, cache purge by tag works for Worker responses, zero third-party requests, cold start
   measured, hosting at most about €17 a month. If a must-have fails, the edge
-  becomes Azure Front Door with Blob pages; API, data model and renderer stay identical.
+  becomes Azure Front Door with Blob pages; API, data model and renderer stay identical. The plan,
+  thresholds and decision rule are in the [edge spike runbook](../runbooks/edge-spike.md).
 - If beta couples say "processed only in Germany" decides their purchase, the exit is one Azure web
   server in Germany with our own wildcard certificate and no CDN.
 
