@@ -180,27 +180,46 @@ also repairs a stale value. The same rule applies to the ids of any further plat
 
 ### Migrating from variables
 
-Environments bootstrapped before this rule have the same names as **variables**. Until the secrets
-exist the deploy and the nightly backup skip with a notice ("has no Azure secrets yet"); they never
-fall back to the variables. For each environment, in this order (e2e, test, production only while
-it is switched on):
+Environments bootstrapped before this rule have the same names as **variables**. Secrets and
+variables are separate namespaces, so both can exist side by side: the bootstrap sets the secrets
+and leaves the variables alone, and workflows from before this change keep reading the variables
+until they are replaced. The new workflows read only the secrets and never fall back to the
+variables. If an environment has the old variables but no secrets, the deploy and the nightly
+backup **fail** (red) with a message to re-run the bootstrap; an environment with neither skips
+cleanly ("has no Azure secrets yet"). Order that avoids any gap:
 
-```sh
-scripts/bootstrap.sh --env e2e --alert-emails-from ../<neutral-name>/instance.json
-scripts/bootstrap.sh --env test --instance ../<neutral-name>
-# production, once it is switched on: scripts/bootstrap.sh --env production --instance ../<neutral-name>
-```
+1. **Before merging the change**, run the bootstrap from this change's branch for each environment
+   (e2e, then test; production only while it is switched on, then also
+   `--env production --instance ...`). It sets the secrets of the environment and of the matching
+   `backup-<env>` environment, and warns once per old variable ("variable <NAME> ... is now an
+   environment secret"). Deploys and backups of the old workflows on `main` keep working, because
+   the variables are still there.
 
-Each run also sets the secrets of the matching `backup-<env>` environment. The run warns once per
-old variable ("variable <NAME> … is now an environment secret"); delete them afterwards:
+   ```sh
+   scripts/bootstrap.sh --env e2e --alert-emails-from ../<neutral-name>/instance.json
+   scripts/bootstrap.sh --env test --instance ../<neutral-name>
+   ```
 
-```sh
-gh variable delete <NAME> --env <env>          # AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID,
-gh variable delete <NAME> --env backup-<env>   # AZURE_RESOURCE_GROUP, INSTANCE_REPO (not API_LOCKDOWN)
-```
+2. **Merge.**
+3. **Confirm** that a deploy and a backup did real work, not the skip or a red gate (the e2e deploy
+   deploys and passes its smoke test, the `backup` run exports and checks a backup), and grep the
+   downloaded logs for the tenant, subscription and client ids, the resource group, the slug and the
+   instance repo name.
+4. **Only then delete the old variables** (`API_LOCKDOWN` stays):
+
+   ```sh
+   gh variable delete <NAME> --env <env>          # AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID,
+   gh variable delete <NAME> --env backup-<env>   # AZURE_RESOURCE_GROUP, INSTANCE_REPO (not on backup-<env>)
+   ```
 
 Older workflow runs still show the values in their logs: delete them in the Actions tab (or with
 `gh run delete <id>`) if that matters to you.
+
+A reusable workflow only receives a secret that its caller passes **by name**
+(`NAME: ${{ secrets.NAME }}` in `deploy.yml`; never `secrets: inherit`). Otherwise the secret is an
+empty string in the called job, without an error, and the deploy would skip.
+`scripts/ci/tests/workflow-secrets.test.sh` checks that every secret `_deploy-environment.yml`
+reads is passed by every job that calls it.
 
 ### OIDC subject
 
@@ -280,27 +299,28 @@ To revoke a key at once (deploys of that environment then fail until the next bo
 
 ## Troubleshooting
 
-| Message or symptom                                              | Cause and fix                                                                                                                                                                   |
-| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `not signed in to Azure`                                        | `az login`.                                                                                                                                                                     |
-| `the subscription is Disabled`                                  | A trial ran out. Upgrade to pay-as-you-go in the portal (this reactivates it), then re-run.                                                                                     |
-| warning `the subscription has a spending limit`                 | Still a trial or credit offer: upgrade to pay-as-you-go now.                                                                                                                    |
-| `cannot read the signed-in user`                                | Signed in as a service principal or managed identity: `az login` as the subscription owner.                                                                                     |
-| `AuthorizationFailed` during the deployment                     | You are not Owner of the subscription. Creating role assignments and locks needs `Microsoft.Authorization/*/write` (Owner, or User Access Administrator plus Contributor).      |
-| `GitHub Environment '<env>' does not exist`                     | Run `scripts/github/setup-repo.sh`, then re-run.                                                                                                                                |
-| `the production environment has no required reviewer`           | Run `scripts/github/setup-repo.sh` (it adds you as reviewer), then re-run.                                                                                                      |
-| `custom OIDC subject template`                                  | Reset the template (see [OIDC subject](#oidc-subject)), then re-run.                                                                                                            |
-| `the instance repo is not private` / `admin rights … required`  | Make the instance repo private; sign in to `gh` with its owner.                                                                                                                 |
-| `still registering: Microsoft.…`                                | Provider registration can take several minutes on a new subscription. It continues in the background; re-run later.                                                             |
-| `rg-… exists in <region>, but instance.json has dataLocation …` | Resource groups cannot move. Restore the previous `dataLocation`, or deliberately [tear the environment down](#tear-down-an-environment) first.                                 |
-| `InvalidDeploymentLocation`                                     | A previous `bootstrap-<slug>-<env>` deployment ran in another region. Delete that record (`az deployment sub delete --name bootstrap-<slug>-<env>`; resources stay) and re-run. |
-| action group creation fails with a location error               | Re-run once with `--action-group-location global` ([action group region](#action-group-region)).                                                                                |
-| `PrincipalNotFound` after four attempts                         | Entra ID replication is slow today: wait five minutes and re-run.                                                                                                               |
-| workflow login fails with `AADSTS700213` or `AADSTS70021`       | See [workflow login](#workflow-login-fails) below.                                                                                                                              |
-| `ScopeLocked` when deleting something in `rg-<slug>-<env>`      | The CanNotDelete lock works as intended. See [tear down](#tear-down-an-environment).                                                                                            |
-| warning `unexpected variable <NAME>`                            | A leftover from an older setup. Delete it with `gh variable delete <NAME> --env <env>` unless you know you need it.                                                             |
-| warning `variable <NAME> … is now an environment secret`        | An old variable of a name that is a secret now. Delete it as printed (`gh variable delete <NAME> --env <env> --repo …`); the workflows no longer read it.                       |
-| notice `… has no Azure secrets yet` in a deploy or backup run   | The environment still has the old variables only. Re-run the bootstrap for it ([migrating](#migrating-from-variables)).                                                         |
+| Message or symptom                                                     | Cause and fix                                                                                                                                                                   |
+| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `not signed in to Azure`                                               | `az login`.                                                                                                                                                                     |
+| `the subscription is Disabled`                                         | A trial ran out. Upgrade to pay-as-you-go in the portal (this reactivates it), then re-run.                                                                                     |
+| warning `the subscription has a spending limit`                        | Still a trial or credit offer: upgrade to pay-as-you-go now.                                                                                                                    |
+| `cannot read the signed-in user`                                       | Signed in as a service principal or managed identity: `az login` as the subscription owner.                                                                                     |
+| `AuthorizationFailed` during the deployment                            | You are not Owner of the subscription. Creating role assignments and locks needs `Microsoft.Authorization/*/write` (Owner, or User Access Administrator plus Contributor).      |
+| `GitHub Environment '<env>' does not exist`                            | Run `scripts/github/setup-repo.sh`, then re-run.                                                                                                                                |
+| `the production environment has no required reviewer`                  | Run `scripts/github/setup-repo.sh` (it adds you as reviewer), then re-run.                                                                                                      |
+| `custom OIDC subject template`                                         | Reset the template (see [OIDC subject](#oidc-subject)), then re-run.                                                                                                            |
+| `the instance repo is not private` / `admin rights … required`         | Make the instance repo private; sign in to `gh` with its owner.                                                                                                                 |
+| `still registering: Microsoft.…`                                       | Provider registration can take several minutes on a new subscription. It continues in the background; re-run later.                                                             |
+| `rg-… exists in <region>, but instance.json has dataLocation …`        | Resource groups cannot move. Restore the previous `dataLocation`, or deliberately [tear the environment down](#tear-down-an-environment) first.                                 |
+| `InvalidDeploymentLocation`                                            | A previous `bootstrap-<slug>-<env>` deployment ran in another region. Delete that record (`az deployment sub delete --name bootstrap-<slug>-<env>`; resources stay) and re-run. |
+| action group creation fails with a location error                      | Re-run once with `--action-group-location global` ([action group region](#action-group-region)).                                                                                |
+| `PrincipalNotFound` after four attempts                                | Entra ID replication is slow today: wait five minutes and re-run.                                                                                                               |
+| workflow login fails with `AADSTS700213` or `AADSTS70021`              | See [workflow login](#workflow-login-fails) below.                                                                                                                              |
+| `ScopeLocked` when deleting something in `rg-<slug>-<env>`             | The CanNotDelete lock works as intended. See [tear down](#tear-down-an-environment).                                                                                            |
+| warning `unexpected variable <NAME>`                                   | A leftover from an older setup. Delete it with `gh variable delete <NAME> --env <env>` unless you know you need it.                                                             |
+| warning `variable <NAME> … is now an environment secret`               | An old variable of a name that is a secret now. Delete it as printed (`gh variable delete <NAME> --env <env> --repo …`); the workflows no longer read it.                       |
+| notice `… has no Azure secrets yet` in a deploy or backup run          | The environment was never bootstrapped (it skipped). Run the bootstrap for it.                                                                                                  |
+| error `… was bootstrapped with variables and has no Azure secrets yet` | The environment has the old variables only. Re-run the bootstrap for it ([migrating](#migrating-from-variables)).                                                               |
 
 ### Workflow login fails
 

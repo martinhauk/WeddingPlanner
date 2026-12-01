@@ -61,7 +61,7 @@ for the owner.
 
 1. `scripts/github/setup-repo.sh`: creates `production` with the owner as required reviewer.
 2. `scripts/bootstrap.sh --env production --instance <instance checkout>`: Azure core, identities,
-   environment variables, deploy key and `backup-production`.
+   environment secrets, deploy key and `backup-production`.
 3. `scripts/bootstrap-cost.sh --instance <instance checkout>` if the budget or its emails changed.
 4. `gh variable set PRODUCTION_ENABLED --body true` (repository variable), then merge or start
    `deploy` with `environment: production`, and approve it.
