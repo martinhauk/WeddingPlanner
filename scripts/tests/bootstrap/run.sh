@@ -184,9 +184,11 @@ check "sets the secret AZURE_SUBSCRIPTION_ID" secret_set e2e AZURE_SUBSCRIPTION_
 check "sets the secret AZURE_RESOURCE_GROUP" secret_set e2e AZURE_RESOURCE_GROUP "rg-wedsample1-e2e"
 check "sets exactly these four secrets and nothing else" [ "$(gh_write_count)" -eq 4 ]
 check "creates no variable (variable values are printed in the workflow logs)" no_variable_writes
-check "the ids and the resource group never appear in a gh call (stdin only)" \
+check "the client, tenant and subscription ids never appear in a gh call (stdin only)" \
   gh_log_lacks "$CLIENT"
-check "no id or resource group in the log either" gh_log_lacks "rg-wedsample1-e2e"
+check "no tenant id in a gh call" gh_log_lacks "$TENANT"
+check "no subscription id in a gh call" gh_log_lacks "$SUB"
+check "no resource group in a gh call" gh_log_lacks "rg-wedsample1-e2e"
 check "sets no INSTANCE_REPO and no deploy key" gh_not_called "INSTANCE_REPO"
 check "no backup environment for e2e" gh_not_called "backup-e2e"
 check "no backup identity for e2e" az_not_called "id-wedsample1-e2e-backup"
@@ -269,6 +271,11 @@ check "exactly four secrets in backup-test (no INSTANCE_REPO, no deploy key)" \
 check "no INSTANCE_REPO in the backup environment" gh_not_called "SECRET INSTANCE_REPO --env backup-test"
 check "no deploy key in the backup environment" gh_not_called "SECRET INSTANCE_REPO_DEPLOY_KEY --env backup-test"
 check "no variable in the backup environment" no_variable_writes
+check "exactly nine Azure and instance secrets in test and backup-test (5 + 4)" \
+  [ "$(grep -cE '^SECRET (AZURE_[A-Z_]+|INSTANCE_REPO) ' "$GH_LOG")" -eq 9 ]
+check "and the deploy key: ten secret writes in all" [ "$(secret_writes)" -eq 10 ]
+check "no tenant, subscription or client id in any gh call" \
+  [ "$(grep -cE "$TENANT|$SUB|$CLIENT|$BACKUP_CLIENT" "$GH_LOG")" -eq 0 ]
 check "the deploy environment keeps the deploy identity" secret_set test AZURE_CLIENT_ID "$CLIENT"
 check "the secrets of the two identities differ" \
   [ "$(cat "$GH_DIR/secret-AZURE_CLIENT_ID-test")" != "$(cat "$GH_DIR/secret-AZURE_CLIENT_ID-backup-test")" ]

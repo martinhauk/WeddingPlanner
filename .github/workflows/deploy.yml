@@ -243,6 +243,15 @@ jobs:
       environment: e2e
       instance-source: sample
       ref: ${{ needs.plan.outputs.sha }}
+    secrets:
+      # Environment secrets must be passed by name (never `secrets: inherit`): the value comes from
+      # the GitHub Environment the called job declares. Not passed, they would be empty and the
+      # deploy would skip. scripts/ci/tests/workflow-secrets.test.sh checks that every secret the
+      # called workflow reads is passed here.
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      AZURE_RESOURCE_GROUP: ${{ secrets.AZURE_RESOURCE_GROUP }}
 
   test:
     name: test
@@ -265,7 +274,13 @@ jobs:
       ref: ${{ needs.plan.outputs.sha }}
       instance-ref: ${{ needs.plan.outputs.instance-ref }}
     secrets:
-      # The environment secret of `test` takes precedence inside the called job.
+      # Environment secrets are passed by name (never `secrets: inherit`); the value comes from the
+      # GitHub Environment `test` of the called job, which takes precedence over a repository secret.
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      AZURE_RESOURCE_GROUP: ${{ secrets.AZURE_RESOURCE_GROUP }}
+      INSTANCE_REPO: ${{ secrets.INSTANCE_REPO }}
       INSTANCE_REPO_DEPLOY_KEY: ${{ secrets.INSTANCE_REPO_DEPLOY_KEY }}
 
   production:
@@ -294,5 +309,11 @@ jobs:
       # Exactly the instance commit test deployed in this run; otherwise the requested one or main.
       instance-ref: ${{ needs.test.outputs.instance-sha || needs.plan.outputs.instance-ref }}
     secrets:
-      # The environment secret of `production` takes precedence inside the called job.
+      # Environment secrets are passed by name (never `secrets: inherit`); the value comes from the
+      # GitHub Environment `production` of the called job, which takes precedence over a repository secret.
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      AZURE_RESOURCE_GROUP: ${{ secrets.AZURE_RESOURCE_GROUP }}
+      INSTANCE_REPO: ${{ secrets.INSTANCE_REPO }}
       INSTANCE_REPO_DEPLOY_KEY: ${{ secrets.INSTANCE_REPO_DEPLOY_KEY }}

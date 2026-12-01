@@ -1,7 +1,8 @@
 # Deploys ONE environment. Reusable workflow, called only by deploy.yml (e2e -> test -> production).
 #
 # Steps: check the inputs -> gate (skip cleanly while the environment has no Azure secrets, or no
-# INSTANCE_REPO for a repo source) -> check out the code at `ref` (production: only commits on main)
+# INSTANCE_REPO for a repo source; FAIL when it still has only the old Azure variables, so a
+# bootstrap that was not re-run is a red run, not a green skip) -> check out the code at `ref` (production: only commits on main)
 # -> get the instance: `sample` = samples/instance (e2e), `repo` = secrets.INSTANCE_REPO fetched with
 # the read-only deploy key into $RUNNER_TEMP/instance, outside the workspace (test, production;
 # production: only commits on the instance repo's main) -> strict content validation -> derive the
@@ -66,21 +67,25 @@ on:
       INSTANCE_REPO_DEPLOY_KEY:
         description: Read-only deploy key of the instance repo (environment secret, set by scripts/bootstrap.sh).
         required: false
-      # Declared so the workflow lints; the callers do not pass them. They are environment secrets of
-      # the job's own GitHub Environment (set by scripts/bootstrap.sh) and are read from there. They
-      # are secrets, not variables, so GitHub masks them in the step headers of the public log.
+      # Environment secrets of the job's GitHub Environment (set by scripts/bootstrap.sh). They are
+      # secrets, not variables, so GitHub masks them in the step headers of the public log. The
+      # callers MUST pass each one by name (`NAME: ${{ secrets.NAME }}`, never `secrets: inherit`):
+      # not passed, it resolves to an empty string without an error, and the gate would skip. The
+      # value itself comes from the environment the job below declares. `required: true` only checks
+      # that the caller passes the name, not that a value exists, so an environment that was never
+      # bootstrapped still skips cleanly. scripts/ci/tests/workflow-secrets.test.sh checks this.
       AZURE_CLIENT_ID:
         description: Client id of the deploy identity (environment secret).
-        required: false
+        required: true
       AZURE_TENANT_ID:
         description: Entra tenant id (environment secret).
-        required: false
+        required: true
       AZURE_SUBSCRIPTION_ID:
         description: Azure subscription id (environment secret).
-        required: false
+        required: true
       AZURE_RESOURCE_GROUP:
         description: Name of the app resource group (environment secret).
-        required: false
+        required: true
       INSTANCE_REPO:
         description: OWNER/NAME of the private instance repo, test and production (environment secret).
         required: false
@@ -146,16 +151,28 @@ jobs:
           HAS_INSTANCE_REPO: ${{ secrets.INSTANCE_REPO != '' }}
           HAS_DEPLOY_KEY: ${{ secrets.INSTANCE_REPO_DEPLOY_KEY != '' }}
           RESOURCE_GROUP: ${{ secrets.AZURE_RESOURCE_GROUP }}
+          # Only true or false is printed: the old way stored the ids as variables.
+          HAS_OLD_VARIABLES: ${{ vars.AZURE_CLIENT_ID != '' }}
         run: |
+          # GitHub masks secrets itself, so this explicit mask is redundant but harmless.
           [ -z "$RESOURCE_GROUP" ] || echo "::add-mask::$RESOURCE_GROUP"
           fail() { echo "::error::$1"; exit 1; }
           skip() {
             echo "::notice::$1; skipping $DEPLOY_ENV."
+            {
+              echo "### $DEPLOY_ENV skipped"
+              echo "- $1"
+            } >>"$GITHUB_STEP_SUMMARY"
             echo "run=false" >>"$GITHUB_OUTPUT"
             exit 0
           }
-          [ "$HAS_CLIENT_ID" = true ] ||
+          if [ "$HAS_CLIENT_ID" != true ]; then
+            # Bootstrapped the old way (variables, no secrets): a red run, not a green skip that
+            # looks like a deploy. Never bootstrapped (neither): skip cleanly.
+            [ "$HAS_OLD_VARIABLES" != true ] ||
+              fail "$DEPLOY_ENV was bootstrapped with variables and has no Azure secrets yet: re-run scripts/bootstrap.sh --env $DEPLOY_ENV (docs/runbooks/azure-onboarding.md, Migrating from variables)"
             skip "$DEPLOY_ENV has no Azure secrets yet (run scripts/bootstrap.sh --env $DEPLOY_ENV)"
+          fi
           if [ "$HAS_TENANT_ID" != true ] || [ "$HAS_SUBSCRIPTION_ID" != true ] || [ -z "$RESOURCE_GROUP" ]; then
             fail "$DEPLOY_ENV is half bootstrapped: AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID or AZURE_RESOURCE_GROUP is missing (re-run scripts/bootstrap.sh --env $DEPLOY_ENV)"
           fi
@@ -204,6 +221,8 @@ jobs:
           [ "$(lower "$REPOSITORY")" != "$(lower "$GITHUB_REPOSITORY")" ] ||
             fail "INSTANCE_REPO must name the private instance repo, not this repository"
 
+          # (INSTANCE_REPO is a secret, so GitHub masks it already; the explicit mask above is
+          # redundant but harmless.)
           # The key lives in a private temp directory for this step only.
           ssh_dir=$(mktemp -d "$RUNNER_TEMP/instance-ssh.XXXXXX")
           trap 'rm -rf "$ssh_dir"' EXIT
