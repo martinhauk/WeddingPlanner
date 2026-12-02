@@ -130,7 +130,9 @@ resource anomalyAlert 'Microsoft.CostManagement/scheduledActions@2026-06-01' = {
     notification: {
       to: alertReceivers.emails
       subject: 'WeddingPlanner ${deploymentSlug}: cost anomaly detected'
-      message: 'Daily cost changed unexpectedly. Check Cost analysis, the API metric alerts and, if it is an attack, run scripts/ops/lockdown.sh.'
+      // Cost Management rejects a message over 100 characters for an anomaly alert, although the ARM
+      // reference documents 250 (subject: 70); scripts/tests/bootstrap-cost/template.jq enforces both.
+      message: 'Unexpected daily cost change. Check Cost analysis. If it is an attack, run scripts/ops/lockdown.sh.'
       language: 'en'
       regionalFormat: 'en-us'
     }
