@@ -8,9 +8,10 @@
 //
 //   budget-<slug>   Microsoft.Consumption/budgets, Monthly, amount in the billing currency.
 //                   Notifications (at most five per budget): Actual 10/50/100 % and Forecasted
-//                   50/100 %, each to the alert emails, the production action group
-//                   ag-<slug>-production (rg-<slug>-production-ops, created by bootstrap.sh) and
-//                   the subscription's Owner role.
+//                   50/100 %, each to the alert emails, the action group
+//                   ag-<slug>-<env> (rg-<slug>-<env>-ops, created by bootstrap.sh) of the
+//                   environment chosen with actionGroupEnvironment, and the subscription's Owner
+//                   role.
 //   anomaly-<slug>  Microsoft.CostManagement/scheduledActions, kind InsightAlert: the daily cost
 //                   anomaly check of the subscription, emailed to the alert emails.
 //
@@ -23,6 +24,13 @@ targetScope = 'subscription'
 @minLength(6)
 @maxLength(11)
 param deploymentSlug string
+
+@description('Environment whose action group (ag-<slug>-<env> in rg-<slug>-<env>-ops) receives the budget alerts. It must exist: production is switched off until there is a customer (ADR 0012), so scripts/bootstrap-cost.sh defaults to test.')
+@allowed([
+  'test'
+  'production'
+])
+param actionGroupEnvironment string = 'test'
 
 @description('Monthly budget in the billing currency of the subscription (instance.json budgetAmount).')
 @minValue(1)
@@ -45,11 +53,11 @@ param anomalyAlertEndDate string = dateTimeAdd(utcNow('yyyy-MM-dd'), 'P1Y')
 var budgetName = 'budget-${deploymentSlug}'
 var anomalyAlertName = 'anomaly-${deploymentSlug}'
 
-// The production action group is created by infra/bootstrap/main.bicep (scripts/bootstrap.sh
-// --env production); scripts/bootstrap-cost.sh checks that it exists before deploying.
-resource productionActionGroup 'Microsoft.Insights/actionGroups@2023-01-01' existing = {
-  name: 'ag-${deploymentSlug}-production'
-  scope: resourceGroup('rg-${deploymentSlug}-production-ops')
+// The action group is created by infra/bootstrap/main.bicep (scripts/bootstrap.sh --env <env>);
+// scripts/bootstrap-cost.sh checks that it exists before deploying.
+resource alertActionGroup 'Microsoft.Insights/actionGroups@2023-01-01' existing = {
+  name: 'ag-${deploymentSlug}-${actionGroupEnvironment}'
+  scope: resourceGroup('rg-${deploymentSlug}-${actionGroupEnvironment}-ops')
 }
 
 // Five notifications, the maximum a budget allows. Thresholds are percentages of the amount.
@@ -98,7 +106,7 @@ resource budget 'Microsoft.Consumption/budgets@2026-06-01' = {
         thresholdType: n.thresholdType
         contactEmails: alertReceivers.emails
         contactGroups: [
-          productionActionGroup.id
+          alertActionGroup.id
         ]
         contactRoles: [
           'Owner'

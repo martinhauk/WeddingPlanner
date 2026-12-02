@@ -184,21 +184,33 @@ the owner and **never by CI**.
 
 ### Run it
 
-After `scripts/bootstrap.sh --env production` (which creates the production action group and
-registers the `Microsoft.Consumption` and `Microsoft.CostManagement` providers), signed in with
-`az login` as Owner of the subscription:
+After `scripts/bootstrap.sh --env test` (which creates the test action group and registers the
+`Microsoft.Consumption` and `Microsoft.CostManagement` providers), signed in with `az login` as
+Owner of the subscription:
 
 ```sh
 scripts/bootstrap-cost.sh --instance ../<neutral-name>       # the private instance checkout
 scripts/bootstrap-cost.sh --instance ../<neutral-name> --subscription <subscription-id>
+scripts/bootstrap-cost.sh --instance ../<neutral-name> --env production    # production is on
 ```
 
 It reads `slug`, `budgetAmount` (default 10), `alertEmails` and `dataLocation` from the private
-`instance.json`, checks the subscription, the providers and that `ag-<slug>-production` exists in
-`rg-<slug>-production-ops`, reads the existing budget and anomaly alert, and deploys the template at
+`instance.json`, checks the subscription, the providers and that `ag-<slug>-<env>` exists in
+`rg-<slug>-<env>-ops`, reads the existing budget and anomaly alert, and deploys the template at
 subscription scope (deployment `bootstrap-cost-<slug>` in `dataLocation`, `-o none`). It changes
-nothing when a check fails. If the production action group is missing, it stops and asks you to run
-`scripts/bootstrap.sh --env production` first.
+nothing when a check fails. If the action group is missing, it stops and asks you to run
+`scripts/bootstrap.sh --env <env>` first (or to pass `--env` for an environment that exists).
+
+**Which environment (`--env`).** The budget alerts go to the action group of one environment:
+`test` (the default) or `production`. Production is switched off until there is a customer
+([ADR 0012](adr/0012-production-off-until-first-customer.md)) and its resource groups, including
+`rg-<slug>-production-ops`, may be deleted, while `test` always exists, so the default is the one
+that always works and the cost guardrails never depend on production. The script cannot read the
+repository variable `PRODUCTION_ENABLED`, so it does not guess: pass `--env production` yourself if
+you want the alerts on the production action group once production is on. The alert emails and the
+subscription Owner role get every alert either way; the action group only matters for later
+receivers. Moving the budget to another environment is a re-run with the other `--env`: the budget
+is updated in place, so its start date and name stay.
 
 | Exit status | Meaning                                                                                 |
 | ----------- | --------------------------------------------------------------------------------------- |
@@ -208,17 +220,17 @@ nothing when a check fails. If the production action group is missing, it stops 
 
 ### What it creates
 
-| What          | Name             | Details                                                                                                                                                                                     |
-| ------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Budget        | `budget-<slug>`  | Subscription scope, no filter, `Monthly`, amount `budgetAmount` in the billing currency; starts on the first of the month it was created, ends ten years later (Azure's default)            |
-| Notifications | on the budget    | Actual > 10 %, 50 %, 100 % and Forecasted > 50 %, 100 % (five, the maximum per budget), each to the alert emails, the action group `ag-<slug>-production` and the subscription's Owner role |
-| Anomaly alert | `anomaly-<slug>` | `Microsoft.CostManagement/scheduledActions`, kind `InsightAlert`, daily, view `ms:DailyAnomalyByResourceGroup` (so the portal lists it under Cost alerts), emailed to the alert emails      |
+| What          | Name             | Details                                                                                                                                                                                          |
+| ------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Budget        | `budget-<slug>`  | Subscription scope, no filter, `Monthly`, amount `budgetAmount` in the billing currency; starts on the first of the month it was created, ends ten years later (Azure's default)                 |
+| Notifications | on the budget    | Actual > 10 %, 50 %, 100 % and Forecasted > 50 %, 100 % (five, the maximum per budget), each to the alert emails, the action group `ag-<slug>-<env>` (`--env`) and the subscription's Owner role |
+| Anomaly alert | `anomaly-<slug>` | `Microsoft.CostManagement/scheduledActions`, kind `InsightAlert`, daily, view `ms:DailyAnomalyByResourceGroup` (so the portal lists it under Cost alerts), emailed to the alert emails           |
 
 **One budget per subscription.** The budget has no filter, so it covers every cost in the
 subscription: the `e2e`, `test` and `production` resource groups of the deployment and anything else
 in it. That is what the invoice covers, and per-environment numbers are one click away in Cost
-analysis (group by resource group or by the `environment` tag). Its alerts go to the **production**
-action group, since that is the one the owner watches. The script reports other budgets and anomaly
+analysis (group by resource group or by the `environment` tag). Its alerts go to the action group of
+the environment given with `--env` (default `test`). The script reports other budgets and anomaly
 alerts in the subscription but never touches them.
 
 Budget alerts reach the alert emails twice, directly and through the action group (whose email
@@ -235,6 +247,9 @@ The script is idempotent; re-run it whenever `budgetAmount` or `alertEmails` cha
 - **Anomaly alert end date:** Cost Management accepts an end date at most one year ahead, so each
   run extends the alert to one year from today and the summary prints the new expiry date. **Re-run
   the script at least once a year**; an expired alert sends nothing.
+- **`--env` is not sticky:** every run sets the budget's action group from `--env` (default
+  `test`). If you chose `--env production`, pass it on every re-run, or the budget moves back to the
+  test action group.
 
 ### When the subscription is not ready yet
 
@@ -266,7 +281,7 @@ it over (same name).
 
 - Cost Management, **Budgets** lists `budget-<slug>` with five alert conditions.
 - Cost Management, **Cost alerts**, **Alert rules** lists `anomaly-<slug>` with its expiry date.
-- Monitor, **Alerts**, **Action groups**, `ag-<slug>-production`, **Test** sends a test email
+- Monitor, **Alerts**, **Action groups**, `ag-<slug>-<env>`, **Test** sends a test email
   (the budget itself cannot be triggered on demand).
 - After the first week, compare Cost analysis with the expectation of about €0.
 
@@ -275,7 +290,8 @@ it over (same name).
 | Message or symptom                                                     | Cause and fix                                                                                                                                                                                                     |
 | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `not ready: Cost Management does not accept budgets …` (exit 75)       | A new subscription: wait and re-run once a day. Still failing after 48 hours: check that the subscription is pay-as-you-go and enabled, then open a support request (Cost Management for a supported offer type). |
-| `the production action group ag-<slug>-production … does not exist`    | Run `scripts/bootstrap.sh --env production --instance <dir>` first.                                                                                                                                               |
+| `the <env> action group ag-<slug>-<env> … does not exist`              | Run `scripts/bootstrap.sh --env <env> --instance <dir>` first, or pass `--env` for an environment that exists (production is off: use the default `test`).                                                        |
+| The budget notifies an action group that no longer exists              | Re-run the script with an `--env` that exists (default `test`): the budget is updated in place. Emails and the Owner role were never affected.                                                                    |
 | `Microsoft.CostManagement is NotRegistered` (or `Registering`)         | `scripts/bootstrap.sh` registers the providers; re-run it, or wait a few minutes while registration finishes.                                                                                                     |
 | `RBACAccessDenied` / `AuthorizationFailed`                             | Creating a budget that notifies an action group needs budget write access and read access on the action group. Sign in as Owner of the subscription.                                                              |
 | `InvalidDeploymentLocation`                                            | An earlier `bootstrap-cost-<slug>` deployment ran in another region: `az deployment sub delete --name bootstrap-cost-<slug>` (the budget stays), then re-run.                                                     |
@@ -284,6 +300,12 @@ it over (same name).
 | No anomaly emails                                                      | Expected while costs are steady. Otherwise: the alert expired (re-run the script), the owner who created it lost access, or Microsoft's no-reply mail went to spam.                                               |
 | Budget alert arrives a day late                                        | Expected: cost data lags 8-24 hours. The metric alerts are the fast path.                                                                                                                                         |
 | warning `… other budget(s) in this subscription`                       | Left alone. `budget-<slug>` already covers the whole subscription; delete the others if they are leftovers.                                                                                                       |
+
+## Cloudflare (later)
+
+Cloudflare usage and billing notifications will be added when the Cloudflare edge exists
+([ADR 0014](adr/0014-one-central-platform-with-cloudflare-edge.md)); until then this page covers
+Azure only, and nothing here depends on Cloudflare.
 
 ## For contributors
 

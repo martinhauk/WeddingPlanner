@@ -1,6 +1,6 @@
 # ADR 0012: Product pivot: no live customer; production off; e2e and test run on the fictional couple
 
-- **Status:** Accepted; amended by [ADR 0018](0018-private-beta-on-test-public-beta-on-production.md)
+- **Status:** Accepted; amended by [ADR 0018](0018-private-beta-on-test-public-beta-on-production.md) (issue #126: the budget no longer needs production's action group, see [cost and abuse](../cost-and-abuse.md))
 - **Date:** 2026-11-28
 - **Deciders:** product owner
 - **Amends:** [ADR 0004](0004-environments-e2e-test-production.md)
