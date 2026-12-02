@@ -68,8 +68,16 @@ def check($description; f): {description: $description, ok: (try ([f] == [true])
   check("anomaly alert: emailed to the alert emails";
     alert.properties | .notification.to == "[parameters('alertReceivers').emails]"
     and .notificationEmail == "[first(parameters('alertReceivers').emails)]"),
-  check("anomaly alert: message within 250 characters";
-    alert.properties.notification.message | length <= 250),
+  # Cost Management rejects an anomaly alert message over 100 characters (the ARM reference says
+  # 250, but the service enforces 100); the subject is limited to 70 (documented). The longest
+  # subject is checked with the longest deployment slug (11 characters).
+  check("anomaly alert: message is a literal of 1 to 100 characters";
+    alert.properties.notification.message | type == "string" and length >= 1 and length <= 100
+    and (contains("[") | not)),
+  check("anomaly alert: subject within 70 characters, even with the longest slug (11 characters)";
+    alert.properties.notification.subject
+    | capture("^\\[format\\('(?<text>[^']*)', parameters\\('deploymentSlug'\\)\\)\\]$").text
+    | sub("\\{0\\}"; "wed12345678") | length <= 70),
 
   check("outputs: names and dates only";
     (.outputs | keys) == ["anomalyAlertEndDate", "anomalyAlertName", "budgetName", "budgetStartDate"]),
