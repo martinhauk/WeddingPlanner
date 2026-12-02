@@ -1,8 +1,9 @@
 # Deploys ONE environment. Reusable workflow, called only by deploy.yml (e2e -> test -> production).
 #
-# Steps: check the inputs -> gate (skip cleanly while the environment has no Azure variables, or no
-# INSTANCE_REPO for a repo source) -> check out the code at `ref` (production: only commits on main)
-# -> get the instance: `sample` = samples/instance (e2e), `repo` = vars.INSTANCE_REPO fetched with
+# Steps: check the inputs -> gate (skip cleanly while the environment has no Azure secrets, or no
+# INSTANCE_REPO for a repo source; FAIL when it still has only the old Azure variables, so a
+# bootstrap that was not re-run is a red run, not a green skip) -> check out the code at `ref` (production: only commits on main)
+# -> get the instance: `sample` = samples/instance (e2e), `repo` = secrets.INSTANCE_REPO fetched with
 # the read-only deploy key into $RUNNER_TEMP/instance, outside the workspace (test, production;
 # production: only commits on the instance repo's main) -> strict content validation -> derive the
 # Bicep parameters from instance.json environments.<env> -> OIDC login -> backup store
@@ -19,10 +20,18 @@
 # and a repo instance that still says `"sample": true` is refused.
 #
 # Hygiene (deploy logs of this public repo are public):
-# - The deploy token, the SWA hostname, the storage account names and keys, the instance repo name
-#   and the RSVP deadline and time zone are masked. Backups of real content log no row counts. The
-#   instance repo name is read in one step only (its header shows it once, so the name must stay
-#   neutral, see docs/runbooks/instance-repo.md); the Azure ids only in the login.
+# - GitHub prints every step's `env:` and `with:` values in the log header BEFORE any ::add-mask::
+#   runs, and never masks the values of repository or environment VARIABLES. So everything that
+#   identifies the deployment comes from environment SECRETS (set by scripts/bootstrap.sh, masked
+#   by GitHub from the first line): the tenant, subscription and client ids, the resource group and
+#   the instance repo (AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID,
+#   AZURE_RESOURCE_GROUP, INSTANCE_REPO). Values a step derives (the slug from instance.json, the
+#   Static Web App name and hostname, the storage account names) are masked BEFORE they are written
+#   to $GITHUB_ENV or a step output, because the `env:` listing of every later step shows them.
+#   The only variables left are not identifiers (PRODUCTION_ENABLED, API_LOCKDOWN).
+# - The deploy token, the SWA hostname, the storage account names and keys, the slug, the Static
+#   Web App name and the RSVP deadline and time zone are masked too. Backups of real content log
+#   no row counts.
 # - The instance is fetched with quiet plain git (actions/checkout would print the private commit
 #   subject); the web build listing (it names every media file) is dropped for real content.
 # - `-o none` on deployments, no environment.url, and the job summary shows only commit SHAs.
@@ -42,7 +51,7 @@ on:
         type: string
         required: true
       instance-source:
-        description: Where the instance comes from, "sample" (samples/instance, e2e) or "repo" (vars.INSTANCE_REPO, test and production).
+        description: Where the instance comes from, "sample" (samples/instance, e2e) or "repo" (secrets.INSTANCE_REPO, test and production).
         type: string
         required: true
       ref:
@@ -57,6 +66,28 @@ on:
     secrets:
       INSTANCE_REPO_DEPLOY_KEY:
         description: Read-only deploy key of the instance repo (environment secret, set by scripts/bootstrap.sh).
+        required: false
+      # Environment secrets of the job's GitHub Environment (set by scripts/bootstrap.sh). They are
+      # secrets, not variables, so GitHub masks them in the step headers of the public log. The
+      # callers MUST pass each one by name (`NAME: ${{ secrets.NAME }}`, never `secrets: inherit`):
+      # not passed, it resolves to an empty string without an error, and the gate would skip. The
+      # value itself comes from the environment the job below declares. `required: true` only checks
+      # that the caller passes the name, not that a value exists, so an environment that was never
+      # bootstrapped still skips cleanly. scripts/ci/tests/workflow-secrets.test.sh checks this.
+      AZURE_CLIENT_ID:
+        description: Client id of the deploy identity (environment secret).
+        required: true
+      AZURE_TENANT_ID:
+        description: Entra tenant id (environment secret).
+        required: true
+      AZURE_SUBSCRIPTION_ID:
+        description: Azure subscription id (environment secret).
+        required: true
+      AZURE_RESOURCE_GROUP:
+        description: Name of the app resource group (environment secret).
+        required: true
+      INSTANCE_REPO:
+        description: OWNER/NAME of the private instance repo, test and production (environment secret).
         required: false
     outputs:
       instance-sha:
@@ -90,7 +121,6 @@ jobs:
       INSTANCE_SOURCE: ${{ inputs.instance-source }}
       DEPLOY_SHA: ${{ inputs.ref }}
       INSTANCE_REF: ${{ inputs.instance-ref }}
-      AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
     steps:
       - name: Check the inputs
         run: |
@@ -110,32 +140,49 @@ jobs:
             fi
           fi
 
+      # The only step that reads the resource group. It is a secret (masked from the first log
+      # line); the explicit mask also covers it in every later step's env listing and output.
       - name: Skip when the environment is not bootstrapped
         id: gate
         env:
-          HAS_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID != '' }}
-          HAS_TENANT_ID: ${{ vars.AZURE_TENANT_ID != '' }}
-          HAS_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID != '' }}
-          HAS_INSTANCE_REPO: ${{ vars.INSTANCE_REPO != '' }}
+          HAS_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID != '' }}
+          HAS_TENANT_ID: ${{ secrets.AZURE_TENANT_ID != '' }}
+          HAS_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID != '' }}
+          HAS_INSTANCE_REPO: ${{ secrets.INSTANCE_REPO != '' }}
           HAS_DEPLOY_KEY: ${{ secrets.INSTANCE_REPO_DEPLOY_KEY != '' }}
+          RESOURCE_GROUP: ${{ secrets.AZURE_RESOURCE_GROUP }}
+          # Only true or false is printed: the old way stored the ids as variables.
+          HAS_OLD_VARIABLES: ${{ vars.AZURE_CLIENT_ID != '' }}
         run: |
+          # GitHub masks secrets itself, so this explicit mask is redundant but harmless.
+          [ -z "$RESOURCE_GROUP" ] || echo "::add-mask::$RESOURCE_GROUP"
           fail() { echo "::error::$1"; exit 1; }
           skip() {
             echo "::notice::$1; skipping $DEPLOY_ENV."
+            {
+              echo "### $DEPLOY_ENV skipped"
+              echo "- $1"
+            } >>"$GITHUB_STEP_SUMMARY"
             echo "run=false" >>"$GITHUB_OUTPUT"
             exit 0
           }
-          [ "$HAS_CLIENT_ID" = true ] ||
-            skip "$DEPLOY_ENV has no Azure variables yet (run scripts/bootstrap.sh --env $DEPLOY_ENV)"
-          if [ "$HAS_TENANT_ID" != true ] || [ "$HAS_SUBSCRIPTION_ID" != true ] || [ -z "$AZURE_RESOURCE_GROUP" ]; then
+          if [ "$HAS_CLIENT_ID" != true ]; then
+            # Bootstrapped the old way (variables, no secrets): a red run, not a green skip that
+            # looks like a deploy. Never bootstrapped (neither): skip cleanly.
+            [ "$HAS_OLD_VARIABLES" != true ] ||
+              fail "$DEPLOY_ENV was bootstrapped with variables and has no Azure secrets yet: re-run scripts/bootstrap.sh --env $DEPLOY_ENV (docs/runbooks/azure-onboarding.md, Migrating from variables)"
+            skip "$DEPLOY_ENV has no Azure secrets yet (run scripts/bootstrap.sh --env $DEPLOY_ENV)"
+          fi
+          if [ "$HAS_TENANT_ID" != true ] || [ "$HAS_SUBSCRIPTION_ID" != true ] || [ -z "$RESOURCE_GROUP" ]; then
             fail "$DEPLOY_ENV is half bootstrapped: AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID or AZURE_RESOURCE_GROUP is missing (re-run scripts/bootstrap.sh --env $DEPLOY_ENV)"
           fi
           if [ "$INSTANCE_SOURCE" = repo ]; then
             [ "$HAS_INSTANCE_REPO" = true ] ||
-              skip "$DEPLOY_ENV has no INSTANCE_REPO variable yet (run scripts/bootstrap.sh --env $DEPLOY_ENV --instance <dir>)"
+              skip "$DEPLOY_ENV has no INSTANCE_REPO secret yet (run scripts/bootstrap.sh --env $DEPLOY_ENV --instance <dir>)"
             [ "$HAS_DEPLOY_KEY" = true ] ||
               fail "$DEPLOY_ENV has INSTANCE_REPO but no INSTANCE_REPO_DEPLOY_KEY secret (re-run scripts/bootstrap.sh --env $DEPLOY_ENV --instance <dir>)"
           fi
+          echo "AZURE_RESOURCE_GROUP=$RESOURCE_GROUP" >>"$GITHUB_ENV"
           echo "run=true" >>"$GITHUB_OUTPUT"
 
       - name: Check out the code
@@ -164,7 +211,7 @@ jobs:
         id: instance
         if: steps.gate.outputs.run == 'true' && inputs.instance-source == 'repo'
         env:
-          REPOSITORY: ${{ vars.INSTANCE_REPO }}
+          REPOSITORY: ${{ secrets.INSTANCE_REPO }}
           DEPLOY_KEY: ${{ secrets.INSTANCE_REPO_DEPLOY_KEY }}
         run: |
           echo "::add-mask::$REPOSITORY"
@@ -174,6 +221,8 @@ jobs:
           [ "$(lower "$REPOSITORY")" != "$(lower "$GITHUB_REPOSITORY")" ] ||
             fail "INSTANCE_REPO must name the private instance repo, not this repository"
 
+          # (INSTANCE_REPO is a secret, so GitHub masks it already; the explicit mask above is
+          # redundant but harmless.)
           # The key lives in a private temp directory for this step only.
           ssh_dir=$(mktemp -d "$RUNNER_TEMP/instance-ssh.XXXXXX")
           trap 'rm -rf "$ssh_dir"' EXIT
@@ -194,7 +243,7 @@ jobs:
           rm -rf "$dir"
           git clone --quiet --filter=blob:none --no-checkout --no-tags --single-branch --branch main \
             "git@github.com:$REPOSITORY.git" "$dir" ||
-            fail "cannot fetch the main branch of INSTANCE_REPO (check the variable and the deploy key)"
+            fail "cannot fetch the main branch of INSTANCE_REPO (check the INSTANCE_REPO secret and the deploy key)"
           if [ -z "$INSTANCE_REF" ]; then
             target=refs/remotes/origin/main
           elif [[ $INSTANCE_REF =~ ^[0-9a-f]{40}$ ]]; then
@@ -257,9 +306,11 @@ jobs:
           done
           deadline=$(jq -er '.rsvp.deadline' "$f") || fail "instance.json has no rsvp.deadline"
           time_zone=$(jq -er '.rsvp.timeZone' "$f") || fail "instance.json has no rsvp.timeZone"
-          # Real dates stay out of the log, including the env listing of later steps.
+          # Real dates and the slug stay out of the log, including the env listing of later steps
+          # (masked BEFORE they are written to $GITHUB_ENV).
           echo "::add-mask::$deadline"
           echo "::add-mask::$time_zone"
+          echo "::add-mask::$slug"
           {
             echo "DEPLOYMENT_SLUG=$slug"
             echo "ENVIRONMENT_NAME=$DEPLOY_ENV"
@@ -276,9 +327,9 @@ jobs:
         if: steps.gate.outputs.run == 'true'
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
       - name: Deploy the backup store (additive; touches neither the app nor the data)
         if: steps.gate.outputs.run == 'true'
@@ -358,10 +409,12 @@ jobs:
             --query properties.outputs -o json)
           host=$(jq -r '.swaDefaultHostname.value' <<<"$out")
           account=$(jq -r '.storageAccountName.value' <<<"$out")
+          swa=$(jq -r '.swaName.value' <<<"$out")
           echo "::add-mask::$host"
           echo "::add-mask::$account"
+          echo "::add-mask::$swa"
           {
-            echo "SWA_NAME=$(jq -r '.swaName.value' <<<"$out")"
+            echo "SWA_NAME=$swa"
             echo "SWA_HOST=$host"
             echo "DATA_ACCOUNT=$account"
           } >>"$GITHUB_ENV"
@@ -514,9 +567,9 @@ jobs:
         if: steps.gate.outputs.run == 'true' && inputs.environment == 'e2e'
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
       - name: Restore drill (export, check, restore into a temporary prefix, compare, clean up)
         if: steps.gate.outputs.run == 'true' && inputs.environment == 'e2e'

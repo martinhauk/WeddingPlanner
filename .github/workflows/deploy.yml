@@ -7,7 +7,7 @@
 #                succeed, so a red CI stops the whole deploy; every deploy waits for the device
 #                matrix. The workflow files come from main, the code under test from the commit.
 # - e2e:         the fictional sample instance (samples/instance).
-# - test:        real content from the private instance repo (vars.INSTANCE_REPO, read-only deploy
+# - test:        real content from the private instance repo (secrets.INSTANCE_REPO, read-only deploy
 #                key); runs after e2e succeeded or was not selected.
 # - production:  the same instance repo, pinned to the instance commit test deployed in this run;
 #                runs after test succeeded or was not selected, and waits for the owner's approval
@@ -17,7 +17,7 @@
 #                summary line, and the job is skipped without naming the environment (naming it
 #                would create it again).
 # Each environment is a call of _deploy-environment.yml, which skips cleanly while its environment
-# has no Azure variables (or no INSTANCE_REPO) and fails on a missing or invalid instance.
+# has no Azure secrets (or no INSTANCE_REPO) and fails on a missing or invalid instance.
 # Backups (docs/runbooks/backup-restore.md): test and production export every table to their own
 # backup storage account before anything changes (a failed backup stops that deploy, so production
 # never runs after a test deploy whose backup failed); e2e runs a restore drill after its deploy,
@@ -243,6 +243,15 @@ jobs:
       environment: e2e
       instance-source: sample
       ref: ${{ needs.plan.outputs.sha }}
+    secrets:
+      # Environment secrets must be passed by name (never `secrets: inherit`): the value comes from
+      # the GitHub Environment the called job declares. Not passed, they would be empty and the
+      # deploy would skip. scripts/ci/tests/workflow-secrets.test.sh checks that every secret the
+      # called workflow reads is passed here.
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      AZURE_RESOURCE_GROUP: ${{ secrets.AZURE_RESOURCE_GROUP }}
 
   test:
     name: test
@@ -265,7 +274,13 @@ jobs:
       ref: ${{ needs.plan.outputs.sha }}
       instance-ref: ${{ needs.plan.outputs.instance-ref }}
     secrets:
-      # The environment secret of `test` takes precedence inside the called job.
+      # Environment secrets are passed by name (never `secrets: inherit`); the value comes from the
+      # GitHub Environment `test` of the called job, which takes precedence over a repository secret.
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      AZURE_RESOURCE_GROUP: ${{ secrets.AZURE_RESOURCE_GROUP }}
+      INSTANCE_REPO: ${{ secrets.INSTANCE_REPO }}
       INSTANCE_REPO_DEPLOY_KEY: ${{ secrets.INSTANCE_REPO_DEPLOY_KEY }}
 
   production:
@@ -294,5 +309,11 @@ jobs:
       # Exactly the instance commit test deployed in this run; otherwise the requested one or main.
       instance-ref: ${{ needs.test.outputs.instance-sha || needs.plan.outputs.instance-ref }}
     secrets:
-      # The environment secret of `production` takes precedence inside the called job.
+      # Environment secrets are passed by name (never `secrets: inherit`); the value comes from the
+      # GitHub Environment `production` of the called job, which takes precedence over a repository secret.
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      AZURE_RESOURCE_GROUP: ${{ secrets.AZURE_RESOURCE_GROUP }}
+      INSTANCE_REPO: ${{ secrets.INSTANCE_REPO }}
       INSTANCE_REPO_DEPLOY_KEY: ${{ secrets.INSTANCE_REPO_DEPLOY_KEY }}

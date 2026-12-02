@@ -28,7 +28,7 @@ its content, branch names, tokens or `gh` output into issues, PRs or chats.
   [`deploy.yml`](../../.github/workflows/deploy.yml).
 - **production** deploys the instance commit that **test deployed in the same run**, so what you
   accepted on test is what goes live, even if the instance repo moved on while the approval waited.
-- An environment without Azure variables (or, for test and production, without `INSTANCE_REPO`)
+- An environment without Azure secrets (or, for test and production, without `INSTANCE_REPO`)
   is **skipped** with a notice. A missing or invalid instance **fails** the job: there is no
   fallback to the sample.
 
@@ -36,8 +36,8 @@ its content, branch names, tokens or `gh` output into issues, PRs or chats.
 
 For test and production, the deploy job:
 
-1. reads `INSTANCE_REPO` (GitHub Environment variable) and the read-only deploy key
-   `INSTANCE_REPO_DEPLOY_KEY` (environment secret), both set by `scripts/bootstrap.sh`;
+1. reads `INSTANCE_REPO` and the read-only deploy key `INSTANCE_REPO_DEPLOY_KEY` (both GitHub
+   Environment secrets, set by `scripts/bootstrap.sh`);
 2. clones the instance repo with quiet plain git over SSH (GitHub's host keys pinned) into
    `$RUNNER_TEMP/instance`, **outside the workspace**, and deletes the key file right after;
 3. refuses an instance that is missing `instance.json` or still says `"sample": true`;
@@ -131,13 +131,15 @@ production deploys and approve the newest. Pending approvals expire after 30 day
 
 ## Privacy in the public deploy logs
 
-- Masked: the SWA hostname, the deploy token, the instance repo name (`OWNER/NAME`), the RSVP
-  deadline and its time zone.
+- Masked: the SWA hostname and name, the deploy token, the instance repo name (`OWNER/NAME`), the
+  tenant, subscription and client ids, the resource group, the slug, the RSVP deadline and its time
+  zone. The ids, the resource group and the instance repo are environment secrets, so they are masked
+  from the first line, including the step headers
+  ([why](azure-onboarding.md#why-secrets-not-variables)).
 - The instance is fetched without printing commit messages; for real content the web build's file
   listing (it names every media file) is not printed. Errors print codes and JSON paths only.
 - The job summaries show commit SHAs and environment names only.
-- The step that reads `INSTANCE_REPO` shows its value once in the step's header, before the mask
-  is set. Keep the repo name neutral (as the onboarding runbook requires), and keep instance branch
+- Keep the repo name neutral anyway (as the onboarding runbook requires), and keep instance branch
   names neutral too: an `instance-ref` input appears in the run.
 
 ## Rotate or revoke the dispatch token
@@ -153,7 +155,7 @@ production deploys and approve the newest. Pending approvals expire after 30 day
 
 | Message or symptom                                                     | Cause and fix                                                                                                                       |
 | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| notice `test has no INSTANCE_REPO variable yet`                        | Not bootstrapped with an instance: `scripts/bootstrap.sh --env test --instance ../<neutral-name>`.                                  |
+| notice `test has no INSTANCE_REPO secret yet`                          | Not bootstrapped with an instance: `scripts/bootstrap.sh --env test --instance ../<neutral-name>`.                                  |
 | `has INSTANCE_REPO but no INSTANCE_REPO_DEPLOY_KEY secret`             | Re-run the bootstrap for that environment; it recreates the key and the secret.                                                     |
 | `cannot fetch the main branch of INSTANCE_REPO`                        | The deploy key was removed or rotated without updating the secret, the repo was renamed, or it has no `main`. Re-run the bootstrap. |
 | `the instance repo still says "sample": true`                          | Remove `"sample": true` from the instance's `instance.json`.                                                                        |
