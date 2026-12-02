@@ -121,6 +121,11 @@ Agents never merge PRs, push to `main`, force-push someone else's branch, run de
 approve deployments, or change GitHub settings, environments, secrets or rulesets. The owner runs
 the scripts in `scripts/github/` and `scripts/bootstrap*`.
 
+**Commands for the owner** are handed over in chat ready to paste, with every value already filled
+in (local paths such as the instance checkout, the subscription id from `az account show`, the right
+branch or detached checkout of the PR), not as placeholders. Those values stay in chat: never write
+them into the repo, issues, PR texts or logs.
+
 ## File ownership
 
 Parallel agents must never edit the same file. The lead's brief names the files each work package
