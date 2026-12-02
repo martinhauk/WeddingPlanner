@@ -19,7 +19,8 @@ bootstrap script prints step and resource-group names only.
    **e2e → test → production**. Production is switched off until there is a customer
    ([ADR 0012](../adr/0012-production-off-until-first-customer.md)); bootstrap it only to
    [switch it on](#switching-production-on).
-6. Afterwards: `scripts/bootstrap-cost.sh` (budget and anomaly alert, S0-06), then the first deploy
+6. Afterwards: `scripts/bootstrap-cost.sh` (budget and anomaly alert, S0-06; it notifies the action
+   group of `test` by default, `--env production` once production is on), then the first deploy
    (merge to `main`, [ADR 0004](../adr/0004-environments-e2e-test-production.md)).
 
 ## 1. Create the Azure account
@@ -135,6 +136,7 @@ case; anything else or unset means off. To switch it on, in this order:
 scripts/github/setup-repo.sh                                  # creates `production` with you as reviewer
 scripts/bootstrap.sh --env production --instance ../<neutral-name>
 scripts/bootstrap-cost.sh --instance ../<neutral-name>        # if the budget or its emails changed
+                                                              # (add --env production to use its action group)
 gh variable set PRODUCTION_ENABLED --body true                # repository variable, not --env
 ```
 
@@ -357,11 +359,15 @@ gh repo deploy-key list -R <owner>/<neutral-name>              # then delete dep
 Running the bootstrap again recreates the environment (with a new identity, so the secrets are
 set again as well).
 
-**Production:** keep `rg-<slug>-production-ops`. The budget of `scripts/bootstrap-cost.sh` notifies
-its action group `ag-<slug>-production`; delete only the two identities in it
-(`id-<slug>-production`, `id-<slug>-production-backup`), then their role assignments, which Azure
-keeps as "Identity not found" (`az role assignment list --all --query "[?!principalName]" -o table`,
-then `az role assignment delete --ids <id>`). Switch production off first
+**Production:** the budget of `scripts/bootstrap-cost.sh` notifies the action group of `test` by
+default, so nothing subscription-wide depends on production. If its budget still points at
+`ag-<slug>-production` (an older run, or `--env production`), run
+`scripts/bootstrap-cost.sh --instance <dir>` once first to move it to `test`; the script updates the
+budget in place. Then production can be removed completely, including `rg-<slug>-production-ops`
+(or keep that resource group and delete only the two identities in it, `id-<slug>-production` and
+`id-<slug>-production-backup`). Delete their role assignments, which Azure keeps as "Identity not
+found" (`az role assignment list --all --query "[?!principalName]" -o table`, then
+`az role assignment delete --ids <id>`). Switch production off first
 (`gh variable delete PRODUCTION_ENABLED`) and delete the GitHub Environments `production` and
 `backup-production`.
 

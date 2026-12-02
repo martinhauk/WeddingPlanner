@@ -17,8 +17,11 @@ def check($description; f): {description: $description, ok: (try ([f] == [true])
 [
   check("subscription scope"; ."$schema" | test("subscriptionDeploymentTemplate")),
   check("exactly the expected parameters"; (.parameters | keys) == [
-    "alertReceivers", "anomalyAlertEndDate", "anomalyAlertStartDate", "budgetAmount",
-    "budgetStartDate", "deploymentSlug"]),
+    "actionGroupEnvironment", "alertReceivers", "anomalyAlertEndDate", "anomalyAlertStartDate",
+    "budgetAmount", "budgetStartDate", "deploymentSlug"]),
+  check("actionGroupEnvironment: test or production, default test (production may be switched off)";
+    .parameters.actionGroupEnvironment | .type == "string" and .defaultValue == "test"
+    and (.allowedValues | sort) == ["production", "test"]),
   check("budgetAmount: int, default 10, at least 1";
     .parameters.budgetAmount | .type == "int" and .defaultValue == 10 and .minValue == 1),
   check("alertReceivers (the emails) is a secure object";
@@ -48,8 +51,8 @@ def check($description; f): {description: $description, ok: (try ([f] == [true])
     notifications | contains("'enabled', true(), 'operator', 'GreaterThan', 'threshold', lambdaVariables('n').threshold, 'thresholdType', lambdaVariables('n').thresholdType")),
   check("budget notification: to the alert emails";
     notifications | contains("'contactEmails', parameters('alertReceivers').emails")),
-  check("budget notification: to ag-<slug>-production in rg-<slug>-production-ops";
-    notifications | contains("'contactGroups', createArray(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, format('rg-{0}-production-ops', parameters('deploymentSlug'))), 'Microsoft.Insights/actionGroups', format('ag-{0}-production', parameters('deploymentSlug'))))")),
+  check("budget notification: to ag-<slug>-<env> in rg-<slug>-<env>-ops, <env> = actionGroupEnvironment";
+    notifications | contains("'contactGroups', createArray(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, format('rg-{0}-{1}-ops', parameters('deploymentSlug'), parameters('actionGroupEnvironment'))), 'Microsoft.Insights/actionGroups', format('ag-{0}-{1}', parameters('deploymentSlug'), parameters('actionGroupEnvironment'))))")),
   check("budget notification: to the Owner role";
     notifications | contains("'contactRoles', createArray('Owner')")),
 
@@ -65,8 +68,16 @@ def check($description; f): {description: $description, ok: (try ([f] == [true])
   check("anomaly alert: emailed to the alert emails";
     alert.properties | .notification.to == "[parameters('alertReceivers').emails]"
     and .notificationEmail == "[first(parameters('alertReceivers').emails)]"),
-  check("anomaly alert: message within 250 characters";
-    alert.properties.notification.message | length <= 250),
+  # Cost Management rejects an anomaly alert message over 100 characters (the ARM reference says
+  # 250, but the service enforces 100); the subject is limited to 70 (documented). The longest
+  # subject is checked with the longest deployment slug (11 characters).
+  check("anomaly alert: message is a literal of 1 to 100 characters";
+    alert.properties.notification.message | type == "string" and length >= 1 and length <= 100
+    and (contains("[") | not)),
+  check("anomaly alert: subject within 70 characters, even with the longest slug (11 characters)";
+    alert.properties.notification.subject
+    | capture("^\\[format\\('(?<text>[^']*)', parameters\\('deploymentSlug'\\)\\)\\]$").text
+    | sub("\\{0\\}"; "wed12345678") | length <= 70),
 
   check("outputs: names and dates only";
     (.outputs | keys) == ["anomalyAlertEndDate", "anomalyAlertName", "budgetName", "budgetStartDate"]),
