@@ -29,8 +29,8 @@
   },
   "devDependencies": {
     "@azure/static-web-apps-cli": "2.1.0",
-    "@biomejs/biome": "2.6.8",
-    "concurrently": "10.0.7",
+    "@biomejs/biome": "2.6.11",
+    "concurrently": "10.1.0",
     "typescript": "7.0.2"
   }
 }
